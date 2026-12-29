@@ -86,7 +86,7 @@ jobs:
         run: docker build -t agni-guard-scan ./backend
 
       - name: Run Trivy scan
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: agni-guard-scan
           severity: 'CRITICAL,HIGH'
