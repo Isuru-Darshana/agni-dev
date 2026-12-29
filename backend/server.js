@@ -26,6 +26,29 @@ app.get('/health', (req, res) => {
   });
 });
 
+// ── Readiness Check ───────────────────────────────────
+// Unlike /health, this calls Google Sheets, so it fails when the data source is down
+const READY_TIMEOUT_MS = parseInt(process.env.READY_TIMEOUT_MS) || 5000;
+
+app.get('/ready', async (req, res) => {
+  if (!sheetsReady) {
+    return res.status(503).json({ status: 'not ready', sheets: 'connecting' });
+  }
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Google Sheets timed out')), READY_TIMEOUT_MS);
+    });
+    await Promise.race([doc.loadInfo(), timeout]);
+    res.status(200).json({ status: 'ready', sheets: 'reachable' });
+  } catch (error) {
+    console.error('Readiness check failed:', error.message);
+    res.status(503).json({ status: 'not ready', sheets: 'unreachable' });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
 // ── Google Sheets Configuration ───────────────────────
 const SHEET_ID = process.env.SHEET_ID;
 const CLIENT_EMAIL = process.env.CLIENT_EMAIL;
@@ -127,9 +150,52 @@ function parseNodeRow(row) {
   };
 }
 
+// ── Helper: Parse timestamps ──────────────────────────
+// Sheet timestamps look like "6/28/2026 22:50:41" and carry no timezone
+const SHEET_UTC_OFFSET = process.env.SHEET_UTC_OFFSET || '+05:30';
+const DATE_PATTERN = /^(\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})$/;
+// An unencoded "+" in a query string arrives as a space, so accept that as well
+const TIME_PATTERN = /^(\d\d?:\d\d)(:\d\d)?(\.\d\d\d)?(Z|[+ -]\d\d:\d\d)?$/;
+
+// Returns milliseconds since the epoch, or NaN when the value is not a valid timestamp
+function parseTimestamp(value) {
+  const text = String(value).trim();
+  const split = text.search(/[T ]/);
+  const datePart = split === -1 ? text : text.slice(0, split);
+  const timePart = split === -1 ? '00:00:00' : text.slice(split + 1);
+  const time = TIME_PATTERN.exec(timePart);
+  if (!DATE_PATTERN.test(datePart) || !time) return NaN;
+
+  let date = datePart;
+  if (date.includes('/')) {
+    const [month, day, year] = date.split('/');
+    date = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+  }
+  const [, hourMinute, seconds = ':00', fraction = '', offset = SHEET_UTC_OFFSET] = time;
+  return Date.parse(`${date}T${hourMinute.padStart(5, '0')}${seconds}${fraction}${offset.replace(' ', '+')}`);
+}
+
+// ── Middleware: optional ?since=<timestamp> filter ────
+// Adds req.isInRange(row), which is true for rows at or after since, or for all rows without it
+function parseSince(req, res, next) {
+  const { since } = req.query;
+  if (since === undefined) {
+    req.isInRange = () => true;
+    return next();
+  }
+  const sinceMs = parseTimestamp(since);
+  if (Number.isNaN(sinceMs)) {
+    return res.status(400).json({
+      error: 'Invalid since parameter. Use a date or time such as 2026-07-01 or 2026-07-01T00:00:00Z'
+    });
+  }
+  req.isInRange = row => parseTimestamp(getVal(row, 'Timestamp')) >= sinceMs;
+  next();
+}
+
 // ── REST API Endpoints ────────────────────────────────
 
-app.get('/api/sensor-data', async (req, res) => {
+app.get('/api/sensor-data', parseSince, async (req, res) => {
   if (!sheetsReady) {
     return res.status(503).json({ error: 'Service initializing' });
   }
@@ -137,7 +203,7 @@ app.get('/api/sensor-data', async (req, res) => {
     const sheet = doc.sheetsByIndex[1];
     const rows = await sheet.getRows();
     console.log(`Fetched ${rows.length} rows from NodeData`);
-    const validRows = rows.filter(isValidRow);
+    const validRows = rows.filter(row => isValidRow(row) && req.isInRange(row));
     console.log(`Valid rows: ${validRows.length}`);
     res.json(validRows.map(parseNodeRow));
   } catch (error) {
@@ -173,14 +239,17 @@ app.get('/api/sensor-data/latest', async (req, res) => {
   }
 });
 
-app.get('/api/aggregate', async (req, res) => {
+app.get('/api/aggregate', parseSince, async (req, res) => {
   if (!sheetsReady) {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
     const sheet = doc.sheetsByIndex[2];
     const rows = await sheet.getRows();
-    const latestRow = rows[rows.length - 1];
+    const latestRow = rows.filter(req.isInRange).pop();
+    if (!latestRow) {
+      return res.status(404).json({ error: 'No valid data found' });
+    }
     res.json({
       timestamp:     getVal(latestRow, 'Timestamp'),
       totalNodes:    parseInt(getVal(latestRow, 'Total Nodes'))    || 0,
@@ -205,14 +274,14 @@ app.get('/api/aggregate', async (req, res) => {
   }
 });
 
-app.get('/api/alerts', async (req, res) => {
+app.get('/api/alerts', parseSince, async (req, res) => {
   if (!sheetsReady) {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
     const sheet = doc.sheetsByIndex[3];
     const rows = await sheet.getRows();
-    res.json(rows.map(row => ({
+    res.json(rows.filter(req.isInRange).map(row => ({
       timestamp: getVal(row, 'Timestamp'),
       nodeId:    parseInt(getVal(row, 'Node ID')) || 0,
       alertType: getVal(row, 'Alert Type')        || '',

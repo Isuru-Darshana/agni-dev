@@ -1,4 +1,5 @@
 process.env.NODE_ENV = 'test';
+process.env.READY_TIMEOUT_MS = '50';
 
 const request = require('supertest');
 
@@ -216,6 +217,159 @@ describe('AGNI GUARD Backend API', () => {
       const reading = res.body[0];
       expect(reading).toHaveProperty('pm25');
       expect(reading).toHaveProperty('pm10');
+    });
+  });
+
+  // ── Readiness Endpoint ──────────────────────────────
+  describe('GET /ready', () => {
+    afterEach(() => {
+      app.setTestMode(true);
+    });
+
+    test('returns 200 when Google Sheets responds', async () => {
+      app.setTestMode(true);
+      const { loadInfo } = app.getDoc();
+      const res = await request(app).get('/ready');
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({ status: 'ready', sheets: 'reachable' });
+      expect(loadInfo).toHaveBeenCalledTimes(1);
+    });
+
+    test('returns 503 before sheets are initialised', async () => {
+      app.setTestMode(false);
+      const res = await request(app).get('/ready');
+      expect(res.statusCode).toBe(503);
+      expect(res.body).toHaveProperty('sheets', 'connecting');
+    });
+
+    test('returns 503 without error details when Google Sheets fails', async () => {
+      app.setTestMode(true);
+      app.getDoc().loadInfo.mockRejectedValueOnce(new Error('internal detail'));
+      const res = await request(app).get('/ready');
+      expect(res.statusCode).toBe(503);
+      expect(res.body).toEqual({ status: 'not ready', sheets: 'unreachable' });
+    });
+
+    test('returns 503 when Google Sheets does not answer in time', async () => {
+      app.setTestMode(true);
+      app.getDoc().loadInfo.mockReturnValueOnce(new Promise(() => {}));
+      const res = await request(app).get('/ready');
+      expect(res.statusCode).toBe(503);
+      expect(res.body).toHaveProperty('sheets', 'unreachable');
+    });
+
+    test('GET /health stays 200 while Google Sheets is down', async () => {
+      app.setTestMode(false);
+      const res = await request(app).get('/health');
+      expect(res.statusCode).toBe(200);
+    });
+  });
+
+  // ── Sensor Data: since filter ───────────────────────
+  describe('GET /api/sensor-data?since', () => {
+    // Sheet times are Sri Lanka time (UTC+05:30), so row 2 is 2026-07-01T03:35:10Z
+    const rows = [
+      { 'Node ID': '1', Timestamp: '6/28/2026 22:50:41' },
+      { 'Node ID': '2', Timestamp: '7/1/2026 9:05:10' },
+      { 'Node ID': '3', Timestamp: '12/22/2026 14:12:00' },
+      { 'Node ID': '4', Timestamp: 'not a date' }
+    ];
+    const nodeIdsSince = async since => {
+      app.setTestMode(true);
+      app.getDoc().sheetsByIndex[1].getRows.mockResolvedValueOnce(rows);
+      const res = await request(app).get('/api/sensor-data').query(since === undefined ? {} : { since });
+      expect(res.statusCode).toBe(200);
+      return res.body.map(r => r.nodeId);
+    };
+
+    test('returns every valid row without since', async () => {
+      expect(await nodeIdsSince()).toEqual([1, 2, 3, 4]);
+    });
+
+    test.each([
+      ['a date, as midnight in Sri Lanka', '2026-07-01', [2, 3]],
+      ['a local time, inclusive', '2026-07-01T09:05:10', [2, 3]],
+      ['a local time one second later', '2026-07-01T09:05:11', [3]],
+      ['a UTC time, inclusive', '2026-07-01T03:35:10Z', [2, 3]],
+      ['a UTC time with milliseconds', '2026-07-01T03:35:11.000Z', [3]],
+      ['an explicit offset', '2026-07-01T09:05:10+05:30', [2, 3]],
+      ['the sheet format', '6/28/2026 22:50:41', [1, 2, 3]],
+      ['a time after every row', '2027-01-01', []]
+    ])('accepts %s', async (_, since, expected) => {
+      expect(await nodeIdsSince(since)).toEqual(expected);
+    });
+
+    test('accepts an offset whose + was not URL-encoded', async () => {
+      app.getDoc().sheetsByIndex[1].getRows.mockResolvedValueOnce(rows);
+      const res = await request(app).get('/api/sensor-data?since=2026-07-01T09:05:10+05:30');
+      expect(res.body.map(r => r.nodeId)).toEqual([2, 3]);
+    });
+
+    test.each(['', 'yesterday', '2026-13-01', '2026-07-01T25:00:00', '2026-07-01Tnoon'])(
+      'rejects %p with 400', async since => {
+        const res = await request(app).get('/api/sensor-data').query({ since });
+        expect(res.statusCode).toBe(400);
+        expect(res.body.error).toMatch(/since/);
+      });
+
+    test('rejects a repeated since with 400', async () => {
+      const res = await request(app).get('/api/sensor-data?since=2026-07-01&since=2026-07-02');
+      expect(res.statusCode).toBe(400);
+    });
+  });
+
+  // ── Aggregate and Alerts: since filter ──────────────
+  describe('since on /api/aggregate and /api/alerts', () => {
+    const useRows = (sheetIndex, rows) => {
+      app.setTestMode(true);
+      app.getDoc().sheetsByIndex[sheetIndex].getRows.mockResolvedValueOnce(rows);
+    };
+    const aggregateRows = [
+      { Timestamp: '6/28/2026 22:50:41', 'Risk Avg': '10' },
+      { Timestamp: '7/2/2026 8:00:00', 'Risk Avg': '20' }
+    ];
+    const alertRows = [
+      { Timestamp: '6/28/2026 22:50:41', 'Node ID': '1' },
+      { Timestamp: '7/2/2026 8:00:00', 'Node ID': '2' }
+    ];
+
+    test('aggregate returns the latest row in range', async () => {
+      useRows(2, aggregateRows);
+      const res = await request(app).get('/api/aggregate').query({ since: '2026-07-01' });
+      expect(res.statusCode).toBe(200);
+      expect(res.body.riskAvg).toBe(20);
+    });
+
+    test('aggregate returns 404 when every row is older than since', async () => {
+      useRows(2, aggregateRows);
+      const res = await request(app).get('/api/aggregate').query({ since: '2026-08-01' });
+      expect(res.statusCode).toBe(404);
+      expect(res.body).toHaveProperty('error', 'No valid data found');
+    });
+
+    test('aggregate returns 404 when the sheet is empty', async () => {
+      useRows(2, []);
+      const res = await request(app).get('/api/aggregate');
+      expect(res.statusCode).toBe(404);
+    });
+
+    test('alerts returns only rows in range', async () => {
+      useRows(3, alertRows);
+      const res = await request(app).get('/api/alerts').query({ since: '2026-07-01' });
+      expect(res.statusCode).toBe(200);
+      expect(res.body.map(a => a.nodeId)).toEqual([2]);
+    });
+
+    test('alerts returns an empty list when every row is older than since', async () => {
+      useRows(3, alertRows);
+      const res = await request(app).get('/api/alerts').query({ since: '2026-08-01' });
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual([]);
+    });
+
+    test.each(['/api/aggregate', '/api/alerts'])('%s rejects an invalid since with 400', async path => {
+      const res = await request(app).get(path).query({ since: 'yesterday' });
+      expect(res.statusCode).toBe(400);
     });
   });
 
