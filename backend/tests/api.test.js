@@ -3,6 +3,35 @@ process.env.READY_TIMEOUT_MS = '50';
 
 const request = require('supertest');
 
+// ── Header rows copied from the real spreadsheet ──────
+const mockHeaders = {
+  NodeData: [
+    'Timestamp', 'Node ID', 'Online', 'T680 (°C)', 'H680 (%)', 'P680 (hPa)',
+    'Gas R (Ω)', 'T280 (°C)', 'H280 (%)', 'P280 (hPa)', 'PM2.5 (µg/m³)',
+    'PM10 (µg/m³)', 'Temp Fused (°C)', 'Humidity Fused (%)',
+    'Pressure Fused (hPa)', 'Gas Ratio', 'Risk Score', 'Fire Stage',
+    'Stage Name', 'Temp Rate (°C/min)', 'Humidity Rate (%/min)',
+    'Gas Rate (Ω/min)', 'SOC (%)', 'RSSI (dBm)', 'Interval (min)',
+    'Packets', 'Missed', 'Seq'
+  ],
+  AggregateData: [
+    'Timestamp', 'Total Nodes', 'Online', 'Offline',
+    'Temp Avg', 'Temp Min', 'Temp Max', 'Temp Spread',
+    'Humidity Avg', 'Humidity Min', 'Humidity Max', 'Humidity Spread',
+    'Pressure Avg', 'Pressure Min', 'Pressure Max', 'Pressure Spread',
+    'PM2.5 Avg', 'PM2.5 Min', 'PM2.5 Max', 'PM2.5 Spread',
+    'PM10 Avg', 'PM10 Min', 'PM10 Max',
+    'Gas Ratio Avg', 'Gas Ratio Min', 'Gas Ratio Max',
+    'Risk Avg', 'Risk Max', 'Fire Stage', 'Stage Name',
+    'Normal Count', 'Alert Count', 'Elevated Count', 'Critical Count',
+    'Rain Count', 'Total SOC', 'Total Packets', 'Total Missed'
+  ],
+  Alerts: [
+    'Timestamp', 'Node ID', 'Alert Type', 'Fire Stage', 'Stage Name',
+    'Risk Score', 'PM2.5', 'Gas Ratio', 'Status', 'Details'
+  ]
+};
+
 // ── Mock google-auth-library ──────────────────────────
 jest.mock('google-auth-library', () => ({
   JWT: jest.fn().mockImplementation(() => ({}))
@@ -21,16 +50,9 @@ jest.mock('google-spreadsheet', () => ({
         ])
       },
       {
+        title: 'NodeData',
         loadHeaderRow: jest.fn().mockResolvedValue(true),
-        headerValues: [
-          'Node ID', '', 'Online', 'T680 (°C)', 'H680 (%)', 'P680 (hPa)',
-          'Gas R (Ω)', 'T280 (°C)', 'H280 (%)', 'P280 (hPa)',
-          'PM2.5 (µg/m³)', 'PM10 (µg/m³)', 'Temp Fused (°C)',
-          'Humidity Fused (%)', 'Pressure Fused (hPa)', 'Gas Ratio',
-          'Risk Score', 'Fire Stage', 'Stage Name',
-          'Temp Rate (°C/min)', 'Humidity Rate (%/min)', 'Gas Rate (Ω/min)',
-          'SOC (%)', 'RSSI (dBm)', 'Interval (min)', 'Timestamp'
-        ],
+        headerValues: mockHeaders.NodeData,
         getRows: jest.fn().mockResolvedValue([
           {
             'Timestamp':              '2024-01-01 10:00:00',
@@ -62,6 +84,9 @@ jest.mock('google-spreadsheet', () => ({
         ])
       },
       {
+        title: 'AggregateData',
+        loadHeaderRow: jest.fn().mockResolvedValue(true),
+        headerValues: mockHeaders.AggregateData,
         getRows: jest.fn().mockResolvedValue([
           {
             'Timestamp':        '2024-01-01 10:00:00',
@@ -84,13 +109,15 @@ jest.mock('google-spreadsheet', () => ({
         ])
       },
       {
+        title: 'Alerts',
+        loadHeaderRow: jest.fn().mockResolvedValue(true),
+        headerValues: mockHeaders.Alerts,
         getRows: jest.fn().mockResolvedValue([
           {
             'Timestamp':    '2024-01-01 10:00:00',
             'Node ID':      '1',
             'Alert Type':   'LOW_GAS',
-            'Message':      'Node 1 Gas=0.38',
-            'Resolved':     'No'
+            'Details':      'Node 1 Gas=0.38'
           }
         ])
       }
@@ -627,8 +654,9 @@ describe('AGNI GUARD Backend API', () => {
         loadHeaderRow: jest.fn().mockResolvedValue(true),
         headerValues: ['Node ID', '', 'Online', 'T680 (°C)']
       };
-      await app.buildHeaderMapForTest(mockSheet);
+      const headerMap = await app.buildHeaderMapForTest(mockSheet);
       expect(mockSheet.loadHeaderRow).toHaveBeenCalledTimes(1);
+      expect(headerMap).toEqual({ 'Node ID': 0, Online: 2, 'T680 (°C)': 3 });
     });
 
     test('initSheet connects to Google Sheets and sets ready', async () => {
@@ -648,36 +676,66 @@ describe('AGNI GUARD Backend API', () => {
       await app.initSheetForTest();
     });
 
-    test('getVal reads values from _rawData using header index', async () => {
-      const mockSheet = {
-        loadHeaderRow: jest.fn().mockResolvedValue(true),
-        headerValues: ['Node ID', '', 'Online', 'T680 (°C)']
-      };
-      await app.buildHeaderMapForTest(mockSheet);
+    test('missing columns and short rows read as empty', async () => {
+      await app.initSheetForTest();
       app.getDoc().sheetsByIndex[1].getRows.mockResolvedValueOnce([
-        { _rawData: ['1', '', 'Online', '31.2'] }
+        { _rawData: ['7/1/2026 9:05:10', '1', 'Online'] }
       ]);
       const res = await request(app).get('/api/sensor-data');
       expect(res.statusCode).toBe(200);
-      expect(res.body[0].nodeId).toBe(1);
-      expect(res.body[0].online).toBe(true);
-      expect(res.body[0].temp680).toBe(31.2);
-      expect(res.body[0].humidity680).toBe(0);
+      expect(res.body[0]).toMatchObject({ nodeId: 1, online: true, temp680: 0, stageName: 'NORMAL' });
+    });
+  });
+
+  // ── Column Mapping ──────────────────────────────────
+  // Rows as the Google Sheets client returns them: values by position, not by name
+  describe('Each sheet uses its own columns', () => {
+    const useRawRow = (sheetIndex, values) =>
+      app.getDoc().sheetsByIndex[sheetIndex].getRows.mockResolvedValueOnce([{ _rawData: values }]);
+
+    beforeEach(async () => {
+      await app.initSheetForTest();
     });
 
-    test('getVal returns empty string when header not in map', async () => {
-      const mockSheet = {
-        loadHeaderRow: jest.fn().mockResolvedValue(true),
-        headerValues: ['Node ID']
-      };
-      await app.buildHeaderMapForTest(mockSheet);
-      app.getDoc().sheetsByIndex[1].getRows.mockResolvedValueOnce([
-        { _rawData: ['1'] }
+    test('NodeData', async () => {
+      useRawRow(1, [
+        '6/28/2026 22:50:41', '1', 'Online', '28.5', '65.2', '1013.25', '45.3', '27.8',
+        '63.1', '1013.1', '45', '62', '28.2', '64.4', '1013.25', '0.376', '35.5', '1',
+        'ALERT', '0.5', '0', '-0.8', '87', '0', '10', '0', '0', '42'
       ]);
       const res = await request(app).get('/api/sensor-data');
-      expect(res.statusCode).toBe(200);
-      expect(res.body[0].nodeId).toBe(1);
-      expect(res.body[0].temp680).toBe(0);
+      expect(res.body[0]).toMatchObject({
+        timestamp: '6/28/2026 22:50:41', nodeId: 1, online: true, temp680: 28.5,
+        tempFused: 28.2, riskScore: 35.5, stageName: 'ALERT', soc: 87, interval: 10
+      });
+    });
+
+    test('AggregateData', async () => {
+      useRawRow(2, [
+        '6/28/2026 22:50:41', '3', '2', '1', '28.2', '27', '29', '2', '64.4', '60', '68',
+        '8', '1013.25', '1013', '1014', '1', '45', '40', '50', '10', '62', '60', '64',
+        '0.376', '0.3', '0.4', '35.5', '51', '2', 'ELEVATED', '1', '4', '5', '6', '0',
+        '87', '0', '0'
+      ]);
+      const res = await request(app).get('/api/aggregate');
+      expect(res.body).toEqual({
+        timestamp: '6/28/2026 22:50:41', totalNodes: 3, online: 2, offline: 1,
+        tempAvg: 28.2, humidityAvg: 64.4, pm25Avg: 45, gasRatioAvg: 0.376,
+        riskAvg: 35.5, riskMax: 51, fireStage: 2, stageName: 'ELEVATED',
+        normalCount: 1, alertCount: 4, elevatedCount: 5, criticalCount: 6
+      });
+    });
+
+    test('Alerts', async () => {
+      useRawRow(3, [
+        '6/28/2026 22:50:41', '1', 'LOW_GAS_RATIO', '1', 'ALERT', '35.5', '45', '0.376',
+        'Online', 'Node 1 Gas ratio=0.38'
+      ]);
+      const res = await request(app).get('/api/alerts');
+      expect(res.body[0]).toMatchObject({
+        timestamp: '6/28/2026 22:50:41', nodeId: 1,
+        alertType: 'LOW_GAS_RATIO', message: 'Node 1 Gas ratio=0.38'
+      });
     });
   });
 });

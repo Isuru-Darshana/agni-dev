@@ -14,7 +14,14 @@ app.use(express.json());
 // ── State ─────────────────────────────────────────────
 let sheetsReady = false;
 let doc = null;
-let headerMap = {};
+
+// Tab positions in the spreadsheet
+const NODE_DATA = 1;
+const AGGREGATE_DATA = 2;
+const ALERTS = 3;
+
+// Column positions for each tab: tab position → { column name: column position }
+const headerMaps = new Map();
 
 // ── Health Check (must be first) ──────────────────────
 app.get('/health', (req, res) => {
@@ -61,16 +68,17 @@ const PRIVATE_KEY = process.env.PRIVATE_KEY
 
 async function buildHeaderMap(sheet) {
   await sheet.loadHeaderRow();
-  headerMap = {};
+  const headerMap = {};
   // Include ALL positions including empty headers
   sheet.headerValues.forEach((header, index) => {
     if (header && header.trim()) {
       headerMap[header.trim()] = index;
     }
   });
-  console.log('✅ Header map built:', JSON.stringify(headerMap));
-  console.log('✅ Total header positions:', sheet.headerValues.length);
+  console.log(`✅ Header map built for ${sheet.title}:`, JSON.stringify(headerMap));
+  return headerMap;
 }
+
 async function initSheet() {
   try {
     const jwt = new JWT({
@@ -83,7 +91,9 @@ async function initSheet() {
     });
     doc = new GoogleSpreadsheet(SHEET_ID, jwt);
     await doc.loadInfo();
-    await buildHeaderMap(doc.sheetsByIndex[1]);
+    for (const index of [NODE_DATA, AGGREGATE_DATA, ALERTS]) {
+      headerMaps.set(index, await buildHeaderMap(doc.sheetsByIndex[index]));
+    }
     sheetsReady = true;
     console.log(`✅ Connected to Google Sheets: ${doc.title}`);
   } catch (err) {
@@ -98,19 +108,18 @@ if (process.env.NODE_ENV !== 'test') {
   initSheet();
 }
 
+// ── Helper: Read a tab as { column name: value } rows ─
+async function readRows(index) {
+  const rows = await doc.sheetsByIndex[index].getRows();
+  const columns = Object.entries(headerMaps.get(index) || {});
+  return rows.map(row => row._rawData
+    ? Object.fromEntries(columns.map(([name, position]) => [name, row._rawData[position]]))
+    : row); // Test mocks are already keyed by column name
+}
+
 // ── Helper: Get value from row by header name ─────────
 function getVal(row, name) {
-  // For test mocks - check direct property first
-  if (!row._rawData && row[name] !== undefined) {
-    return row[name];
-  }
-  // For real Google Sheets rows - use header map index
-  const d = row._rawData || [];
-  const index = headerMap[name];
-  if (index !== undefined && d[index] !== undefined) {
-    return d[index];
-  }
-  return '';
+  return row[name] ?? '';
 }
 
 // ── Helper: Check if row has valid data ───────────────
@@ -200,8 +209,7 @@ app.get('/api/sensor-data', parseSince, async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const sheet = doc.sheetsByIndex[1];
-    const rows = await sheet.getRows();
+    const rows = await readRows(NODE_DATA);
     console.log(`Fetched ${rows.length} rows from NodeData`);
     const validRows = rows.filter(row => isValidRow(row) && req.isInRange(row));
     console.log(`Valid rows: ${validRows.length}`);
@@ -217,8 +225,7 @@ app.get('/api/sensor-data/latest', async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const sheet = doc.sheetsByIndex[1];
-    const rows = await sheet.getRows();
+    const rows = await readRows(NODE_DATA);
 
     let lastValidRow = null;
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -244,8 +251,7 @@ app.get('/api/aggregate', parseSince, async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const sheet = doc.sheetsByIndex[2];
-    const rows = await sheet.getRows();
+    const rows = await readRows(AGGREGATE_DATA);
     const latestRow = rows.filter(req.isInRange).pop();
     if (!latestRow) {
       return res.status(404).json({ error: 'No valid data found' });
@@ -279,13 +285,12 @@ app.get('/api/alerts', parseSince, async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const sheet = doc.sheetsByIndex[3];
-    const rows = await sheet.getRows();
+    const rows = await readRows(ALERTS);
     res.json(rows.filter(req.isInRange).map(row => ({
       timestamp: getVal(row, 'Timestamp'),
       nodeId:    parseInt(getVal(row, 'Node ID')) || 0,
       alertType: getVal(row, 'Alert Type')        || '',
-      message:   getVal(row, 'Message')           || '',
+      message:   getVal(row, 'Details')           || '',
       resolved:  getVal(row, 'Resolved')          === 'Yes'
     })));
   } catch (error) {
@@ -317,10 +322,8 @@ if (process.env.NODE_ENV !== 'test') {
   setInterval(async () => {
     if (!sheetsReady) return;
     try {
-      const nodeSheet = doc.sheetsByIndex[1];
-      const aggSheet  = doc.sheetsByIndex[2];
-      const nodeRows  = await nodeSheet.getRows();
-      const aggRows   = await aggSheet.getRows();
+      const nodeRows = await readRows(NODE_DATA);
+      const aggRows  = await readRows(AGGREGATE_DATA);
 
       let lastValidNode = null;
       for (let i = nodeRows.length - 1; i >= 0; i--) {

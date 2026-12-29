@@ -41,7 +41,7 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 78 passing |
+| Test Cases | 80 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
@@ -99,7 +99,7 @@ agni-dev/
 │   ├── package.json            # Dependencies and scripts
 │   ├── Dockerfile              # Multi-stage container build
 │   └── tests/
-│       └── api.test.js         # Jest + Supertest test suite (78 tests)
+│       └── api.test.js         # Jest + Supertest test suite (80 tests)
 │
 ├── frontend/                   # Static dashboard
 │   ├── index.html              # Main dashboard page
@@ -252,7 +252,7 @@ Not live yet: the load balancer has no listener on port 8080, so the dashboard p
 
 ### Data Source
 
-Google Sheets via service account authentication using `google-spreadsheet` v4 and `google-auth-library`. Data is read from the `NodeData` sheet tab using dynamic header mapping (`buildHeaderMap`) to handle schema variations. The `getVal` function supports both named property access (for test mocks) and `_rawData` array access (for real Google Sheets rows).
+Google Sheets via service account authentication using `google-spreadsheet` v4 and `google-auth-library`. Data is read from the `NodeData`, `AggregateData` and `Alerts` tabs. At startup, `buildHeaderMap` reads the header row of each tab, so values are looked up by column name within their own tab. Restart the backend after changing a header row.
 
 ---
 
@@ -348,8 +348,9 @@ server.js  |   100   |  82.92   |   100   |   100   | (short-circuit ||)
 | 503 when not ready | 4 | All endpoints before sheets init |
 | 500 when sheet throws | 4 | Error propagation per endpoint |
 | 404 no valid rows | 2 | Empty and invalid row sets |
-| Internal helpers | 5 | buildHeaderMap, initSheet, getVal |
-| **Total** | **78** | |
+| Internal helpers | 4 | buildHeaderMap, initSheet, missing columns |
+| Column mapping | 3 | NodeData, AggregateData and Alerts each use their own columns |
+| **Total** | **80** | |
 
 ### Coverage Strategy
 
