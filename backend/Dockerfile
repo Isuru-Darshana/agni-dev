@@ -1,15 +1,18 @@
 # Stage 1: Dependencies
-FROM node:18-alpine AS dependencies
+FROM node:26-alpine AS dependencies
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 # Stage 2: Production
-FROM node:18-alpine AS production
+FROM node:26-alpine AS production
 WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY server.js ./
 COPY package.json ./
+# The app runs with node directly, so drop the package managers and their dependencies
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+  /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 USER node
 EXPOSE 3000 8080
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=5 \

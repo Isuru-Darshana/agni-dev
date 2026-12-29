@@ -11,6 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
     environment: production
+    env:
+      # Secrets can't be used in a step's `if`, so expose the ID as an env variable
+      CF_ID: ${{ secrets.CLOUDFRONT_DIST_ID }}
 
     steps:
       - name: Checkout code
@@ -59,8 +62,12 @@ jobs:
         run: |
           aws s3 sync frontend/ \
             s3://${{ secrets.S3_BUCKET_PROD }} --delete
+
+      - name: Invalidate CloudFront cache
+        if: env.CF_ID != ''
+        run: |
           aws cloudfront create-invalidation \
-            --distribution-id ${{ secrets.CLOUDFRONT_DIST_ID }} \
+            --distribution-id "$CF_ID" \
             --paths "/*"
 
       - name: Deployment complete
@@ -68,4 +75,3 @@ jobs:
           echo "✅ Docker image pushed to ECR"
           echo "✅ ECS service updated"
           echo "✅ Frontend deployed to S3"
-          echo "✅ CloudFront cache cleared"

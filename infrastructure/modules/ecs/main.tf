@@ -14,11 +14,12 @@ resource "aws_security_group" "ecs" {
   description = "Created in ECS Console"
   vpc_id      = data.aws_vpc.default.id
 
+  # API traffic is only accepted from the load balancer
   ingress {
-    from_port   = var.container_port
-    to_port     = var.container_port
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    from_port       = var.container_port
+    to_port         = var.container_port
+    protocol        = "tcp"
+    security_groups = [var.alb_sg_id]
   }
 
   ingress {

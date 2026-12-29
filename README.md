@@ -7,8 +7,8 @@
 
 A multi-sensor IoT wildfire early detection system deployed for the Knuckles Conservation Forest, Sri Lanka. This repository contains the complete DevOps implementation including CI/CD pipelines, containerized backend, Infrastructure as Code, and a real-time monitoring dashboard.
 
-**Live Dashboard:** https://d2wxexlx1nxsux.cloudfront.net  
-**Backend API:** http://agni-guard-alb-1595568876.ap-south-1.elb.amazonaws.com
+**Live Dashboard:** http://agni-guard-dashboard-355258598373.s3-website.ap-south-1.amazonaws.com  
+**Backend API:** http://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com
 
 ---
 
@@ -199,7 +199,7 @@ Push to main → Build Docker Image
 | ECS Fargate | Container orchestration | 1 vCPU, 2GB RAM |
 | ECR | Container registry | Lifecycle: keep last 5 images |
 | ALB | Load balancer | HTTP:80 → Container:3000 |
-| S3 | Frontend hosting | Public static website |
+| S3 | Frontend hosting | Public static website (`agni-guard-dashboard-355258598373`) |
 | CloudFront | CDN | Global edge distribution |
 | Secrets Manager | Credentials management | Injected at runtime |
 | CloudWatch | Logging | 30-day retention |
@@ -222,7 +222,7 @@ Internet → ALB (port 80) → ECS Security Group (port 3000)
 
 ## Backend API
 
-Base URL: `http://agni-guard-alb-1595568876.ap-south-1.elb.amazonaws.com`
+Base URL: `http://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com`
 
 ### Endpoints
 
@@ -237,7 +237,7 @@ Base URL: `http://agni-guard-alb-1595568876.ap-south-1.elb.amazonaws.com`
 ### WebSocket
 
 ```
-ws://agni-guard-alb-1595568876.ap-south-1.elb.amazonaws.com:8080
+ws://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com:8080
 ```
 
 Broadcasts sensor data every 5 seconds to all connected clients.
@@ -250,7 +250,7 @@ Google Sheets via service account authentication using `google-spreadsheet` v4 a
 
 ## Frontend Dashboard
 
-**URL:** https://d2wxexlx1nxsux.cloudfront.net
+**URL:** http://agni-guard-dashboard-355258598373.s3-website.ap-south-1.amazonaws.com
 
 Features:
 
@@ -349,7 +349,7 @@ Branch coverage of 82.92% reflects JavaScript short-circuit evaluation patterns 
 ### Prerequisites
 
 ```bash
-terraform --version  # >= 1.5.0
+terraform --version  # >= 1.10.0
 aws configure        # AWS credentials configured
 ```
 
@@ -377,7 +377,7 @@ terraform apply
 Terraform state stored remotely in S3:
 
 ```
-Bucket: agni-guard-dashboard
+Bucket: agni-tfstate-355258598373
 Key:    terraform/state/terraform.tfstate
 Region: ap-south-1
 ```
