@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -28,10 +28,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
 
@@ -41,9 +41,12 @@ jobs:
 
       - name: Run npm audit
         working-directory: ./backend
-        run: npm audit --json > audit.json || true
+        # Fails on high or critical; prints the readable report when it does
+        run: |
+          npm audit --json --audit-level=high > audit.json || { npm audit; exit 1; }
 
       - name: Upload npm audit report
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: npm-audit-report
@@ -59,25 +62,25 @@ jobs:
       security-events: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v2
+        uses: github/codeql-action/init@v4
         with:
           languages: javascript
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v2
+        uses: github/codeql-action/autobuild@v4
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v2
+        uses: github/codeql-action/analyze@v4
 
   docker-scan:
     name: Docker Image Scan
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
 
       - name: Build Docker image
         run: docker build -t agni-guard-scan ./backend
@@ -87,4 +90,5 @@ jobs:
         with:
           image-ref: agni-guard-scan
           severity: 'CRITICAL,HIGH'
-          exit-code: '0'
+          ignore-unfixed: true
+          exit-code: '1'
