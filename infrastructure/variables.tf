@@ -49,7 +49,7 @@ variable "ecs_task_memory" {
 variable "s3_bucket_name" {
   description = "S3 bucket name for frontend"
   type        = string
-  default     = "agni-guard-dashboard"
+  default     = "agni-guard-dashboard-355258598373"
 }
 
 variable "cloudfront_distribution_id" {
