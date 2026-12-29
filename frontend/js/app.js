@@ -9,13 +9,17 @@ const API_CONFIG = {
     BACKEND_URL: 'http://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com',
     WS_URL: 'ws://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com:8080',
     FETCH_INTERVAL: 5000,
-    ENABLE_LIVE_DATA: true
+    // Planned: the load balancer has no listener on port 8080 yet
+    ENABLE_WEBSOCKET: false
 };
 
 const CONFIG = {
     SENSOR_UPDATE_INTERVAL: 3000,
     DASHBOARD_UPDATE_INTERVAL: 1000,
     NODE_COUNT: 6,
+    OFFLINE_AFTER_MS: 35 * 60 * 1000,
+    // Sheet timestamps are Sri Lanka time and carry no timezone
+    SHEET_UTC_OFFSET: '+05:30',
     
     THRESHOLDS: {
         temperature: { warning: 35, critical: 40, max: 50 },
@@ -44,6 +48,7 @@ const CONFIG = {
 // Current node data structure
 let nodesData = {};
 let aggregateData = {};
+let dataAvailable = false;
 let currentActiveNode = 1;
 let dashboardInterval;
 let lastUpdateTime = new Date();
@@ -53,7 +58,7 @@ function initializeNodesData() {
     for (let i = 1; i <= CONFIG.NODE_COUNT; i++) {
         nodesData[i] = {
             nodeId: i,
-            timestamp: new Date(),
+            timestamp: null,
             online: false,
             tempFused: 0,
             humidityFused: 0,
@@ -90,6 +95,27 @@ function getFireStageClass(riskScore) {
     } else {
         return { stage: 0, name: 'NORMAL', class: 'normal' };
     }
+}
+
+/**
+ * Get the fire stage a node reported. It can be more severe than the risk score
+ * alone suggests, so the score is only used when the reported stage is unknown.
+ */
+function getNodeStage(node) {
+    const stages = {
+        NORMAL: { stage: 0, name: 'NORMAL', class: 'normal' },
+        ALERT: { stage: 1, name: 'ALERT', class: 'alert' },
+        ELEVATED: { stage: 2, name: 'ELEVATED', class: 'elevated' },
+        CRITICAL: { stage: 3, name: 'CRITICAL', class: 'critical' }
+    };
+    return stages[node.stageName] || getFireStageClass(node.riskScore);
+}
+
+/**
+ * Get the most severe stage among the given nodes, which must not be empty
+ */
+function getHighestStage(nodes) {
+    return nodes.map(getNodeStage).reduce((a, b) => (b.stage > a.stage ? b : a));
 }
 
 /**
@@ -155,6 +181,36 @@ function formatDateTime(date) {
     });
 }
 
+/**
+ * Parse a sheet timestamp such as "6/28/2026 22:50:41". Returns null if invalid.
+ */
+function parseSheetTimestamp(value) {
+    const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{1,2}):(\d{2}):(\d{2})$/.exec(String(value).trim());
+    let date;
+    if (match) {
+        const [month, day, year, hour, minute, second] = match.slice(1).map(part => part.padStart(2, '0'));
+        date = new Date(`${year}-${month}-${day}T${hour}:${minute}:${second}${CONFIG.SHEET_UTC_OFFSET}`);
+    } else {
+        date = new Date(value);
+    }
+    return isNaN(date) ? null : date;
+}
+
+/**
+ * A node counts as online only if it reports so and its last reading is recent
+ */
+function isNodeOnline(reportedOnline, timestamp) {
+    return Boolean(reportedOnline) && timestamp !== null &&
+        Date.now() - timestamp.getTime() <= CONFIG.OFFLINE_AFTER_MS;
+}
+
+/**
+ * Format when a node was last seen
+ */
+function formatLastSeen(timestamp) {
+    return `Last seen: ${timestamp ? formatDateTime(timestamp) : 'never'}`;
+}
+
 // ============================================
 // API FUNCTIONS
 // ============================================
@@ -170,13 +226,14 @@ async function fetchDashboardDataFromAPI() {
             fetch(`${API_CONFIG.BACKEND_URL}/api/alerts`)
         ]);
 
-        if (!nodesRes.ok || !aggregateRes.ok) {
+        if (!nodesRes.ok) {
             throw new Error('Backend API error');
         }
 
         const nodes = await nodesRes.json();
-        const aggregate = await aggregateRes.json();
-        const alerts = await alertsRes.json();
+        // These return an error when their sheets have no rows, which should not hide node data
+        const aggregate = aggregateRes.ok ? await aggregateRes.json() : {};
+        const alerts = alertsRes.ok ? await alertsRes.json() : [];
 
         return {
             status: 'ok',
@@ -198,7 +255,7 @@ async function updateDashboardDataFromAPI() {
     const apiData = await fetchDashboardDataFromAPI();
     
     if (!apiData) {
-        console.warn('⚠️ No data from API, using simulation');
+        console.warn('⚠️ No data from API');
         return false;
     }
     
@@ -209,12 +266,15 @@ async function updateDashboardDataFromAPI() {
     
     // Update node data
     if (apiData.nodes && Array.isArray(apiData.nodes)) {
+        // Start clean so nodes missing from the response do not keep old values
+        initializeNodesData();
         apiData.nodes.forEach(node => {
             if (node.nodeId && nodesData[node.nodeId]) {
+                const timestamp = parseSheetTimestamp(node.timestamp);
                 nodesData[node.nodeId] = {
                     nodeId: node.nodeId,
-                    timestamp: new Date(node.timestamp),
-                    online: node.online,
+                    timestamp: timestamp,
+                    online: isNodeOnline(node.online, timestamp),
                     tempFused: parseFloat(node.tempFused) || 0,
                     humidityFused: parseFloat(node.humidityFused) || 0,
                     pressureFused: parseFloat(node.pressureFused) || 0,
@@ -234,48 +294,6 @@ async function updateDashboardDataFromAPI() {
     
     lastUpdateTime = new Date();
     return true;
-}
-
-/**
- * Generate simulated sensor data
- */
-function generateSimulatedNodeData(nodeId) {
-    const node = nodesData[nodeId];
-    
-    // Simulate realistic changes
-    node.tempFused = node.tempFused + (Math.random() - 0.5) * 2;
-    node.tempFused = Math.max(15, Math.min(45, node.tempFused));
-    
-    node.humidityFused = node.humidityFused + (Math.random() - 0.5) * 3;
-    node.humidityFused = Math.max(20, Math.min(95, node.humidityFused));
-    
-    node.pressureFused = node.pressureFused + (Math.random() - 0.5) * 2;
-    node.pressureFused = Math.max(1000, Math.min(1030, node.pressureFused));
-    
-    node.gasRatio = node.gasRatio + (Math.random() - 0.5) * 0.1;
-    node.gasRatio = Math.max(0.3, Math.min(0.8, node.gasRatio));
-    
-    // Calculate risk score based on parameters
-    let riskScore = 0;
-    if (node.tempFused > 35) riskScore += (node.tempFused - 35) * 2;
-    if (node.humidityFused < 35) riskScore += (35 - node.humidityFused) * 1.5;
-    if (node.gasRatio > 0.6) riskScore += (node.gasRatio - 0.6) * 20;
-    
-    node.riskScore = Math.max(0, Math.min(100, riskScore));
-    
-    const fireStage = getFireStageClass(node.riskScore);
-    node.fireStage = fireStage.stage;
-    node.stageName = fireStage.name;
-    
-    // Simulate rates
-    node.tempRate = (Math.random() - 0.5) * 2;
-    node.humidityRate = (Math.random() - 0.5) * 4;
-    node.gasRate = (Math.random() - 0.5) * 2000;
-    
-    node.soc = Math.max(10, node.soc - (Math.random() * 0.5));
-    node.online = Math.random() > 0.05; // 95% online
-    node.rssi = Math.floor(-100 + Math.random() * 40);
-    node.timestamp = new Date();
 }
 
 // ============================================
@@ -330,7 +348,7 @@ function updateNodeDashboard(nodeId) {
     // Update node info section
     const nodeInfo = document.getElementById('currentNodeInfo');
     if (nodeInfo) {
-        const onlineStatus = node.online ? 'ONLINE' : 'OFFLINE';
+        const onlineStatus = !dataAvailable ? 'UNAVAILABLE' : node.online ? 'ONLINE' : 'OFFLINE';
         const onlineClass = node.online ? 'online' : 'offline';
         
         nodeInfo.innerHTML = `
@@ -338,10 +356,19 @@ function updateNodeDashboard(nodeId) {
                 <h3>Node ${nodeId} Details</h3>
                 <div class="node-info-status">
                     <span class="status-badge ${onlineClass}">${onlineStatus}</span>
-                    <span class="timestamp">${formatDateTime(node.timestamp)}</span>
+                    <span class="timestamp">${dataAvailable ? formatLastSeen(node.timestamp) : ''}</span>
                 </div>
             </div>
         `;
+    }
+    
+    if (!dataAvailable || !node.timestamp) {
+        const message = dataAvailable ? 'No data received from this node' : 'Data unavailable';
+        const sensors = document.getElementById('nodeSensorsContainer');
+        const level = document.getElementById('nodeLevelIndicator');
+        if (sensors) sensors.innerHTML = `<p class="no-data">${message}</p>`;
+        if (level) level.innerHTML = '';
+        return;
     }
     
     // Update node sensors
@@ -358,7 +385,7 @@ function updateNodeSensors(node) {
     const sensorsContainer = document.getElementById('nodeSensorsContainer');
     if (!sensorsContainer) return;
     
-    const fireStage = getFireStageClass(node.riskScore);
+    const fireStage = getNodeStage(node);
     
     sensorsContainer.innerHTML = `
         <div class="node-sensors-grid">
@@ -446,7 +473,7 @@ function updateNodeLevel(node) {
     const levelContainer = document.getElementById('nodeLevelIndicator');
     if (!levelContainer) return;
     
-    const fireStage = getFireStageClass(node.riskScore);
+    const fireStage = getNodeStage(node);
     let levelHTML = '';
     
     switch(fireStage.name) {
@@ -477,6 +504,11 @@ function updateDashboardSummary() {
     const summaryContainer = document.getElementById('overallSummary');
     if (!summaryContainer) return;
     
+    if (!dataAvailable) {
+        summaryContainer.innerHTML = '<p class="no-data">Data unavailable</p>';
+        return;
+    }
+    
     // Calculate aggregates from nodes
     const onlineNodes = Object.values(nodesData).filter(n => n.online);
     
@@ -498,7 +530,7 @@ function updateDashboardSummary() {
     const avgGasRate = onlineNodes.reduce((sum, n) => sum + n.gasRate, 0) / onlineNodes.length;
     const windSpeed = aggregateData.windSpeed || 0;
     
-    const systemFireStage = getFireStageClass(avgRisk);
+    const systemFireStage = getHighestStage(onlineNodes);
     
     // Count stages
     const stageCounts = {
@@ -509,7 +541,7 @@ function updateDashboardSummary() {
     };
     
     onlineNodes.forEach(node => {
-        const stage = getFireStageClass(node.riskScore);
+        const stage = getNodeStage(node);
         stageCounts[stage.name.toLowerCase()]++;
     });
     
@@ -598,7 +630,7 @@ function updateDashboardSummary() {
                 <h4>🔥 Fire Detection Status</h4>
                 <div class="fire-status-indicator ${systemFireStage.class}">
                     <div class="fire-status-value">${systemFireStage.name}</div>
-                    <div class="fire-status-range">Risk: ${avgRisk.toFixed(1)}</div>
+                    <div class="fire-status-range">Avg risk: ${avgRisk.toFixed(1)}</div>
                 </div>
                 <div class="stage-breakdown">
                     <div class="stage-count normal">🟢 Normal: ${stageCounts.normal}</div>
@@ -619,21 +651,10 @@ function updateDashboardSummary() {
  * Update entire dashboard
  */
 async function updateDashboard() {
-    // Fetch live data or use simulation
-    if (API_CONFIG.ENABLE_LIVE_DATA) {
-        const success = await updateDashboardDataFromAPI();
-        if (!success) {
-            // Fallback to simulation
-            for (let i = 1; i <= CONFIG.NODE_COUNT; i++) {
-                generateSimulatedNodeData(i);
-            }
-        }
-    } else {
-        // Use simulated data
-        for (let i = 1; i <= CONFIG.NODE_COUNT; i++) {
-            generateSimulatedNodeData(i);
-        }
-    }
+    dataAvailable = await updateDashboardDataFromAPI();
+    
+    updateDataSourceBadge();
+    updateRiskLevel();
     
     // Update tab status indicators
     updateTabStatusIndicators();
@@ -648,6 +669,50 @@ async function updateDashboard() {
 }
 
 /**
+ * Show the most severe stage reported by any online node.
+ * Without current readings the risk is unknown, never low.
+ */
+function updateRiskLevel() {
+    const riskLevel = document.getElementById('riskLevel');
+    if (!riskLevel) return;
+    
+    const nodes = Object.values(nodesData);
+    const onlineNodes = nodes.filter(n => n.online);
+    let text;
+    let riskClass = 'unknown';
+    
+    if (!dataAvailable) {
+        text = 'Data unavailable';
+    } else if (!nodes.some(n => n.timestamp)) {
+        text = 'No data';
+    } else if (onlineNodes.length === 0) {
+        text = 'Unknown (all nodes offline)';
+    } else {
+        const highest = getHighestStage(onlineNodes);
+        text = highest.name;
+        riskClass = { NORMAL: 'low', ALERT: 'medium', ELEVATED: 'high', CRITICAL: 'critical' }[highest.name];
+    }
+    
+    riskLevel.textContent = text;
+    riskLevel.className = `risk-value ${riskClass}`;
+}
+
+/**
+ * Show when any node was last seen, or that the backend cannot be reached
+ */
+function updateDataSourceBadge() {
+    const badge = document.getElementById('dataSource');
+    if (!badge) return;
+    
+    if (!dataAvailable) {
+        badge.textContent = '⚠️ Data unavailable';
+        return;
+    }
+    const seen = Object.values(nodesData).map(n => n.timestamp).filter(Boolean);
+    badge.textContent = formatLastSeen(seen.length ? new Date(Math.max(...seen)) : null);
+}
+
+/**
  * Update tab status indicators
  */
 function updateTabStatusIndicators() {
@@ -656,11 +721,11 @@ function updateTabStatusIndicators() {
         const indicator = document.getElementById(`nodeStatus${i}`);
         
         if (indicator) {
-            if (!node.online) {
+            if (!dataAvailable || !node.online) {
                 indicator.textContent = '⭕';
                 indicator.style.color = '#999';
             } else {
-                const fireStage = getFireStageClass(node.riskScore);
+                const fireStage = getNodeStage(node);
                 switch(fireStage.name) {
                     case 'CRITICAL':
                         indicator.textContent = '🔴';
@@ -695,12 +760,15 @@ function connectWebSocket() {
                 if (data.node) {
                     const node = data.node;
                     if (node.nodeId && nodesData[node.nodeId]) {
+                        const timestamp = parseSheetTimestamp(node.timestamp);
                         nodesData[node.nodeId] = {
                             ...nodesData[node.nodeId],
                             ...node,
-                            timestamp: new Date(node.timestamp)
+                            timestamp: timestamp,
+                            online: isNodeOnline(node.online, timestamp)
                         };
                         updateTabStatusIndicators();
+                        updateRiskLevel();
                         if (node.nodeId === currentActiveNode) {
                             updateNodeDashboard(currentActiveNode);
                         }
@@ -729,14 +797,15 @@ function connectWebSocket() {
  */
 async function startDashboard() {
     console.log('🔥 Starting multi-node dashboard...');
-    console.log(`📡 Live data: ${API_CONFIG.ENABLE_LIVE_DATA ? 'ENABLED' : 'DISABLED'}`);
     console.log(`🖥️ Monitoring ${CONFIG.NODE_COUNT} nodes`);
     
     // Initialize tabs
     initializeNodeTabs();
     
     // Connect WebSocket for real-time updates
-    connectWebSocket();
+    if (API_CONFIG.ENABLE_WEBSOCKET) {
+        connectWebSocket();
+    }
     
     // Initial update
     await updateDashboard();
