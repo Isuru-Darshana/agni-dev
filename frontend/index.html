@@ -3,356 +3,216 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Agni Guard - wildfire detection system</title>
-    <meta name="description" content="Intelligent wildfire detection system combining LoRa communication, AI, and multi-sensor fusion for ultra-early fire detection.">
-    
-    <!-- Favicon -->
+    <title>Agni Guard</title>
+    <meta name="description" content="Early wildfire warning for properties next to the forest. Live readings from sensor nodes near the Knuckles Range, Sri Lanka.">
     <link rel="icon" type="image/png" href="assets/images/logo.png">
-   
-    <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    
-    <!-- CSS -->
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600&family=Hanken+Grotesk:wght@400;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/style.css">
-    
-    <!-- Font Awesome for Icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
-<body>
-    <!-- Cookie Consent Banner -->
-    <div id="cookieConsent" class="cookie-banner">
-        <div class="cookie-content">
-            <p>This website uses cookies to ensure you get the best experience.</p>
-            <button id="acceptCookies" class="btn btn-primary">Accept</button>
-            <button id="declineCookies" class="btn btn-secondary">Decline</button>
-        </div>
-    </div>
+<body data-theme="loading" data-page="live">
+    <p id="demoBanner" class="demo" hidden>Demo data. These are not real readings. <a href="./">Show the real site</a></p>
 
-    <!-- Header Navigation -->
-    <header class="header">
-        <nav class="navbar">
-            <div class="nav-container">
-                <!-- Logo -->
-                <div class="nav-logo">
-                    <i class="fas fa-fire"></i>
-                    <span>Agni Guard</span>
-                </div>
-                
-                <!-- Desktop Navigation -->
-                <ul class="nav-menu">
-                    <li class="nav-item"><a href="#home" class="nav-link">Home</a></li>
-                    <li class="nav-item"><a href="#dashboard" class="nav-link">Dashboard</a></li>
-                    <li class="nav-item"><a href="#technology" class="nav-link">Technology</a></li>
-                    <li class="nav-item"><a href="#how-it-works" class="nav-link">How It Works</a></li>
-                    <li class="nav-item"><a href="#use-cases" class="nav-link">Use Cases</a></li>
-                    <li class="nav-item"><a href="#contact" class="nav-link">Contact</a></li>
-                </ul>
-                
-                <!-- Mobile Hamburger -->
-                <div class="nav-toggle" id="mobile-menu">
-                    <span class="bar"></span>
-                    <span class="bar"></span>
-                    <span class="bar"></span>
-                </div>
-            </div>
+    <header class="nav">
+        <a class="logo" href="#live">
+            <svg width="26" height="30" viewBox="0 0 26 30" aria-hidden="true"><path d="M13 1C14 7 23 11 23 19A10 10 0 0 1 3 19C3 14 6 12 7 8C9 9 10 11 10 13C13 10 13 5 13 1Z" fill="#C2321F"/><path d="M13 16C14 19 17 20 17 23.5A4 4 0 0 1 9 23.5C9 20.5 12 19 13 16Z" fill="#fff"/></svg>
+            Agni Guard
+        </a>
+        <nav aria-label="Main">
+            <a href="#live">Live</a>
+            <a href="#history">History</a>
+            <a href="#alerts">Alerts <span id="alertCount" class="count" hidden></span></a>
+            <a href="#about">About the project</a>
         </nav>
+        <p class="updated"><span id="beacon" class="beacon"></span><span id="updated">Connecting</span></p>
     </header>
 
-    <!-- Main Content -->
     <main>
-        <!-- Hero Section -->
-        <section id="home" class="hero">
-            <div class="container">
-                <div class="hero-content">
-                    <h1 class="hero-title">LoRa &amp; Early Wildfire Detection</h1>
-                    <p class="hero-subtitle">Real-time Forest Fire Prevention System</p>
-                    <p class="hero-description">An intelligent wildfire detection system combining LoRa long-range communication, and multi-sensor fusion for ultra-early fire detection in remote forest areas.</p>
-                    <div class="hero-buttons">
-                        <a href="#dashboard" class="btn btn-primary btn-large">View Dashboard</a>
-                        <a href="#technology" class="btn btn-outline btn-large">Learn More</a>
-                    </div>
+        <section id="hero" class="hero" aria-label="Status">
+            <svg id="ridges" class="ridges" aria-hidden="true"></svg>
+            <canvas id="weather" class="weather" aria-hidden="true"></canvas>
+            <div class="status">
+                <div aria-live="polite">
+                    <h1 id="headline">Checking the site</h1>
+                    <p id="detail">Getting the latest readings.</p>
                 </div>
-                <div class="hero-visual">
-                    <div class="hero-icon">
-                        <i class="fas fa-satellite-dish"></i>
-                        <i class="fa-solid fa-fire"></i>
-                        <i class="fa-solid fa-tree"></i>
-                        <i class="fas fa-thermometer-half"></i>
-                        <i class="fa-solid fa-fire-extinguisher"></i>
-                    </div>
-                </div>
+                <a id="callContact" class="button" hidden>Call the site contact</a>
+                <a id="toLive" class="button" href="#live" hidden></a>
+                <p id="notice" class="notice" role="status" hidden></p>
             </div>
+            <div id="lights" class="lights"></div>
         </section>
 
-        <!-- Real-time Sensor Dashboard -->
-        <section id="dashboard" class="dashboard-section">
-            <div class="container">
-                <div class="section-header">
-                    <h2>Real-time Sensor Dashboard</h2>
-                    <p class="section-subtitle">Live monitoring with BME680, BME280 &amp; PMS7003 sensors</p>
-                    <div class="last-updated">
-                        <i class="fas fa-sync-alt"></i>
-                        <span id="lastUpdated">Last updated: --</span>
-                    </div>
-                </div>
-                
-                <!-- Add this inside your dashboard section -->
-                               
-                <div class="dashboard-controls">
-                    <button onclick="manualRefresh()" class="btn btn--secondary">
-                        <span class="btn-text-black">🔄 Refresh Data</span>
-                    </button>
-                    <span id="dataSource" class="data-source-badge">Last seen: --</span>
-                </div>
+        <!-- Live -->
+        <div id="page-live" class="page">
+            <div id="nodeSwitch" class="switch" role="group" aria-label="Choose what to show" hidden></div>
 
-                <!-- Fire Risk Indicator -->
-                <div class="fire-risk-indicator">
-                    <div class="risk-level">
-                        <span class="risk-label">Fire Risk Level:</span>
-                        <span id="riskLevel" class="risk-value unknown">No data</span>
-                    </div>
-                </div>
-               
-                
-                <!-- Node Tabs -->
-<div class="node-tabs-wrapper">
-    <div id="nodeTabs" class="node-tabs">
-        <!-- Dynamically generated by JavaScript -->
-    </div>
-</div>
-
-<!-- Node Details Section -->
-<div class="node-details-container">
-    <div id="currentNodeInfo" class="node-info">
-        <!-- Dynamically generated -->
-    </div>
-    
-    <div id="nodeLevelIndicator" class="node-level">
-        <!-- Fire stage indicator -->
-    </div>
-</div>
-
-<!-- Node Sensors Grid -->
-<div id="nodeSensorsContainer" class="node-sensors-wrapper">
-    <!-- Dynamically generated -->
-</div>
-
-<!-- Overall Dashboard Summary -->
-<div class="dashboard-summary-section">
-    <div id="overallSummary" class="overall-summary">
-        <!-- Dynamically generated -->
-    </div>
-</div>
-                
-            </div>
-        </section>
-
-        <!-- Technology Section -->
-        <section id="technology" class="technology-section">
-            <div class="container">
-                <div class="section-header">
-                    <h2>Core Technologies</h2>
-                    <p class="section-subtitle">Advanced integration of LoRa, and multi-sensor systems</p>
-                </div>
-                
-                <div class="technology-grid">
-                    <div class="tech-card">
-                        <div class="tech-icon">
-                            <i class="fas fa-broadcast-tower"></i>
-                        </div>
-                        <h3>LoRa Long-Range Communication</h3>
-                        <p>Low-power, long-range wireless technology enabling communication up to 15km in rural areas. Perfect for remote forest monitoring with minimal energy consumption.</p>
-                        <ul class="tech-features">
-                            <li>Range: Up to 15km</li>
-                            <li>Low power consumption</li>
-                            <li>Penetrates dense vegetation</li>
-                            <li>Reliable in remote areas</li>
-                        </ul>
-                    </div>
-                    
-                              
-                    <div class="tech-card">
-                        <div class="tech-icon">
-                            <i class="fas fa-microchip"></i>
-                        </div>
-                        <h3>Multi-Sensor Fusion</h3>
-                        <p>Integration of BME680, BME280, and PMS7003 sensors for comprehensive environmental monitoring and accurate fire prediction.</p>
-                        <ul class="tech-features">
-                            <li>Temperature monitoring</li>
-                            <li>Humidity tracking</li>
-                            <li>Air quality analysis</li>
-                            <li>Gas detection</li>
-                        </ul>
-                    </div>
+            <div id="allView" class="stack" hidden>
+                <section aria-labelledby="gaugesTitle">
+                    <h2 id="gaugesTitle">Fire risk now</h2>
+                    <p id="siteRisk" class="sub"></p>
+                    <div id="gauges" class="gauges"></div>
+                </section>
+                <section aria-labelledby="nodesTitle">
+                    <h2 id="nodesTitle">Every node</h2>
+                    <p class="sub">Highest risk first</p>
+                    <table class="table nodes">
+                        <thead><tr><th scope="col">Node</th><th scope="col">Smoke (PM2.5)</th><th scope="col">Temperature</th><th scope="col">Humidity</th><th scope="col">Battery</th><th scope="col">Checked in</th></tr></thead>
+                        <tbody id="nodeTable"></tbody>
+                    </table>
+                </section>
+                <div class="columns">
+                    <section aria-labelledby="siteChartTitle">
+                        <h2 id="siteChartTitle">Fire risk by node, last 24 hours</h2>
+                        <div id="siteChartKey" class="key"></div>
+                        <div id="siteChart" class="chart"></div>
+                    </section>
+                    <section aria-labelledby="figuresTitle">
+                        <h2 id="figuresTitle">Across the site</h2>
+                        <p id="figuresNote" class="sub"></p>
+                        <table id="figures" class="table figures">
+                            <thead><tr><td></td><th scope="col">Highest</th><th scope="col">Average</th><th scope="col">Lowest</th></tr></thead>
+                            <tbody id="figureRows"></tbody>
+                        </table>
+                    </section>
                 </div>
             </div>
-        </section>
 
-        <!-- How It Works Section -->
-        <section id="how-it-works" class="how-it-works-section">
-            <div class="container">
-                <div class="section-header">
-                    <h2>How It Works</h2>
-                    <p class="section-subtitle">Step-by-step wildfire detection process</p>
+            <div id="nodeView" class="columns" hidden>
+                <div class="stack side">
+                    <section id="gaugeSection" aria-labelledby="gaugeTitle">
+                        <h2 id="gaugeTitle"></h2>
+                        <p class="score"><strong id="score"></strong> <span>out of 100</span> <b id="scoreStage"></b></p>
+                        <div id="gauge"></div>
+                    </section>
+                    <section aria-labelledby="readingsTitle">
+                        <h2 id="readingsTitle"></h2>
+                        <p id="readingsTime" class="sub"></p>
+                        <dl id="readings" class="rows"></dl>
+                    </section>
+                    <section id="equipmentSection" aria-labelledby="equipmentTitle">
+                        <h2 id="equipmentTitle">Equipment</h2>
+                        <dl id="equipment" class="rows"></dl>
+                    </section>
                 </div>
-                
-                <div class="steps-container">
-                    <div class="step-card">
-                        <div class="step-number">1</div>
-                        <div class="step-content">
-                            <h3>Sensor Data Collection</h3>
-                            <p>Wireless sensor nodes continuously monitor temperature, humidity, air quality, and gas levels in the forest environment.</p>
-                        </div>
-                    </div>
-                    
-                    
-                    
-                    <div class="step-card">
-                        <div class="step-number">2</div>
-                        <div class="step-content">
-                            <h3>LoRa Transmission</h3>
-                            <p>When anomalies are detected, data is transmitted via LoRa network to central gateway with minimal latency.</p>
-                        </div>
-                    </div>
-                    
-                    <div class="step-card">
-                        <div class="step-number">3</div>
-                        <div class="step-content">
-                            <h3>Dashboard Visualization</h3>
-                            <p>Real-time dashboard displays all sensor readings, alerts, and fire risk levels for immediate situational awareness.</p>
-                        </div>
-                    </div>
-                    
-                    <div class="step-card">
-                        <div class="step-number">4</div>
-                        <div class="step-content">
-                            <h3>Automated Response</h3>
-                            <p>System triggers alerts to authorities and can activate automated fire suppression systems if integrated.</p>
-                        </div>
-                    </div>
-                </div>
+                <section aria-labelledby="nodeChartTitle">
+                    <h2 id="nodeChartTitle">Fire risk, last 24 hours</h2>
+                    <p id="nodeChartNote" class="sub"></p>
+                    <div id="nodeChart" class="chart"></div>
+                </section>
             </div>
-        </section>
 
-        <!-- Use Cases Section -->
-        <section id="use-cases" class="use-cases-section">
-            <div class="container">
-                <div class="section-header">
-                    <h2>Use Cases &amp; Applications</h2>
-                    <p class="section-subtitle">Protecting diverse environments and communities</p>
-                </div>
-                
-                <div class="use-cases-grid">
-                    <div class="use-case-card">
-                        <div class="use-case-icon">
-                            <i class="fas fa-tree"></i>
-                        </div>
-                        <h3>Forest Management</h3>
-                        <p>Early detection enables rapid response to prevent large-scale forest fires, protecting vast forest reserves and biodiversity.</p>
-                    </div>
-                    
-                    <div class="use-case-card">
-                        <div class="use-case-icon">
-                            <i class="fas fa-home"></i>
-                        </div>
-                        <h3>Rural Communities</h3>
-                        <p>Safeguard remote villages and agricultural lands from wildfire threats with advance warning systems.</p>
-                    </div>
-                    
-                    <div class="use-case-card">
-                        <div class="use-case-icon">
-                            <i class="fas fa-paw"></i>
-                        </div>
-                        <h3>Wildlife Conservation</h3>
-                        <p>Preserve wildlife habitats and protect endangered species by preventing catastrophic forest fires.</p>
-                    </div>
-                </div>
+            <section id="eventsSection" aria-labelledby="eventsTitle" hidden>
+                <h2 id="eventsTitle">What happened</h2>
+                <ol id="events" class="events"></ol>
+            </section>
+        </div>
+
+        <!-- History -->
+        <div id="page-history" class="page" hidden>
+            <div class="controls">
+                <div id="periodSwitch" class="switch" role="group" aria-label="Period"></div>
+                <div id="measureSwitch" class="switch" role="group" aria-label="Measurement"></div>
+                <button id="download" class="button" type="button">Download CSV</button>
             </div>
-        </section>
+            <section aria-labelledby="historyTitle">
+                <h2 id="historyTitle"></h2>
+                <p id="historyNote" class="sub"></p>
+                <div id="historyKey" class="key"></div>
+                <div id="historyChart" class="chart"></div>
+            </section>
+            <section aria-labelledby="daysTitle">
+                <h2 id="daysTitle">Day by day</h2>
+                <p class="sub">Highest value from any node</p>
+                <table class="table days">
+                    <thead><tr><th scope="col">Day</th><th scope="col">Fire risk</th><th scope="col">Smoke (PM2.5)</th><th scope="col">Temperature</th><th scope="col">Silent</th></tr></thead>
+                    <tbody id="days"></tbody>
+                </table>
+            </section>
+        </div>
 
-        <!-- Contact Section -->
-        <section id="contact" class="contact-section">
-            <div class="container">
-                <div class="section-header">
-                    <h2>Contact &amp; Project Information</h2>
-                    <p class="section-subtitle">Get in touch or learn more about this project</p>
+        <!-- Alerts -->
+        <div id="page-alerts" class="page" hidden>
+            <div class="columns">
+                <div class="stack">
+                    <div id="alertSwitch" class="switch" role="group" aria-label="Kind of alert"></div>
+                    <section id="openSection" aria-labelledby="openTitle">
+                        <h2 id="openTitle">Open now</h2>
+                        <ul id="openAlerts" class="alerts"></ul>
+                    </section>
+                    <section aria-labelledby="pastTitle">
+                        <h2 id="pastTitle">Last 7 days</h2>
+                        <p class="sub">Repeated messages about the same event are shown once.</p>
+                        <ul id="pastAlerts" class="alerts"></ul>
+                    </section>
                 </div>
-                
-                <div class="contact-content">
-                    <div class="project-info">
-                        <h3>Project Details</h3>
-                        <div class="info-item">
-                            <i class="fas fa-university"></i>
-                            <span>General Sir John Kotelawala Defence University</span>
-                        </div>
-                        <div class="info-item">
-                            <i class="fas fa-graduation-cap"></i>
-                            <span>Department of Electronic &amp; Telecommunication Engineering</span>
-                        </div>
-                        <div class="info-item">
-                            <i class="fas fa-calendar"></i>
-                            <span>Final Year Group Project - 2025</span>
-                        </div>
-                    </div>
-                    
-                    <form class="contact-form">
-                        <div class="form-group">
-                            <input type="text" id="name" name="name" placeholder="Your Name" required>
-                        </div>
-                        <div class="form-group">
-                            <input type="email" id="email" name="email" placeholder="Your Email" required>
-                        </div>
-                        <div class="form-group">
-                            <textarea id="message" name="message" rows="5" placeholder="Your Message" required></textarea>
-                        </div>
-                        <button type="submit" class="btn btn-primary btn-full">Send Message</button>
-                    </form>
-                </div>
-            </div>
-        </section>
-    </main>
-
-    <!-- Footer -->
-    <footer class="footer">
-        <div class="container">
-            <div class="footer-content">
-                <div class="footer-section">
-                    <div class="footer-logo">
-                        <i class="fas fa-fire"></i>
-                        <span>Agni Guard</span>
-                    </div>
-                    <p>Ultra Early Wildfire Detection System</p>
-                </div>
-                
-                <div class="footer-section">
-                    <h4>Quick Links</h4>
-                    <ul class="footer-links">
-                        <li><a href="#home">Home</a></li>
-                        <li><a href="#dashboard">Dashboard</a></li>
-                        <li><a href="#technology">Technology</a></li>
-                        <li><a href="#contact">Contact</a></li>
+                <section aria-labelledby="stagesTitle">
+                    <h2 id="stagesTitle">What each stage means</h2>
+                    <p class="sub">Set by the fire risk score, from 0 to 100</p>
+                    <ul class="alerts guide">
+                        <li data-stage="normal"><i class="dot"></i><div><p><b>Normal</b> <span>Below 25</span></p><p>Nothing to do. Nodes check every 15 minutes.</p></div></li>
+                        <li data-stage="alert"><i class="dot"></i><div><p><b>Alert</b> <span>From 25</span></p><p>Keep an eye on it. Nodes check every 10 minutes.</p></div></li>
+                        <li data-stage="elevated"><i class="dot"></i><div><p><b>Elevated</b> <span>From 50</span></p><p>Send someone to check the area. Nodes check every 7 minutes.</p></div></li>
+                        <li data-stage="critical"><i class="dot"></i><div><p><b>Critical</b> <span>From 75</span></p><p>Treat it as a fire. Send someone now and keep a clear way out. Nodes check every 5 minutes.</p></div></li>
+                        <li data-stage="rain"><i class="dot"></i><div><p><b>Rain</b> <span>Both sensors above 90% humidity</span></p><p>Fire is unlikely. Nodes check once an hour.</p></div></li>
                     </ul>
-                </div>
-                
-                <div class="footer-section">
-                    <h4>Follow</h4>
-                    <div class="social-links">
-                        <a href="#" target="_blank" rel="noopener noreferrer"><i class="fab fa-github"></i></a>
-                        <a href="#" target="_blank" rel="noopener noreferrer"><i class="fab fa-linkedin"></i></a>
-                        <a href="#" target="_blank" rel="noopener noreferrer"><i class="fab fa-twitter"></i></a>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="footer-bottom">
-                <p>&copy; 2025 Agni Guard - WildFire AI Detection System. Final Year Project - All rights reserved.</p>
+                </section>
             </div>
         </div>
-    </footer>
 
-    <!-- JavaScript -->
+        <!-- About -->
+        <div id="page-about" class="page" hidden>
+            <section aria-labelledby="stepsTitle">
+                <h2 id="stepsTitle">From the forest to this page</h2>
+                <ol class="steps">
+                    <li><h3>Nodes sense the air</h3><p>Each battery-powered node measures smoke, gas, temperature and humidity, then sleeps to save power.</p></li>
+                    <li><h3>Readings travel by radio</h3><p>Nodes send each reading to a central node over LoRa, a low-power radio link that needs no phone signal.</p></li>
+                    <li><h3>The central node scores the risk</h3><p>It combines the readings into a score from 0 to 100 and tells each node how often to check.</p></li>
+                    <li><h3>This page shows the result</h3><p>The central node uploads over Wi-Fi. The page refreshes by itself and says when a node goes silent.</p></li>
+                </ol>
+            </section>
+            <div class="halves">
+                <section aria-labelledby="weightsTitle">
+                    <h2 id="weightsTitle">What the fire risk is made of</h2>
+                    <p class="sub">Smoke counts for more than everything else combined.</p>
+                    <div class="weights" aria-hidden="true"><i style="flex:60"></i><i style="flex:20"></i><i style="flex:12"></i><i style="flex:8"></i></div>
+                    <dl class="facts share">
+                        <div><dt>Smoke (PM2.5)</dt><dd>60%</dd></div>
+                        <div><dt>Gas</dt><dd>20%</dd></div>
+                        <div><dt>Temperature</dt><dd>12%</dd></div>
+                        <div><dt>Dry air</dt><dd>8%</dd></div>
+                    </dl>
+                </section>
+                <section aria-labelledby="partsTitle">
+                    <h2 id="partsTitle">Inside each node</h2>
+                    <dl class="facts">
+                        <div><dt>PMS7003</dt><dd>Smoke particles</dd></div>
+                        <div><dt>BME680</dt><dd>Gas, temperature and humidity</dd></div>
+                        <div><dt>BME280</dt><dd>A second temperature and humidity reading</dd></div>
+                        <div><dt>DS2782</dt><dd>Battery level</dd></div>
+                        <div><dt>SX1278</dt><dd>LoRa radio</dd></div>
+                        <div><dt>ESP32-S3</dt><dd>The processor that runs it all</dd></div>
+                    </dl>
+                </section>
+                <section aria-labelledby="limitsTitle" class="limits">
+                    <h2 id="limitsTitle">What it can’t do</h2>
+                    <p>It doesn’t call the fire service or anyone else. Someone has to read this page and act.</p>
+                    <p>It can’t see a fire that is far from every node, or one while the nodes are silent.</p>
+                    <p>It is a student research project. Use it alongside your own fire plan, not in place of one.</p>
+                </section>
+                <section aria-labelledby="whoTitle" class="limits">
+                    <h2 id="whoTitle">Who made it</h2>
+                    <p>A final-year project of the Department of Electronic and Telecommunication Engineering, General Sir John Kotelawala Defence University.</p>
+                </section>
+            </div>
+        </div>
+    </main>
+
+    <script src="js/status.js"></script>
+    <script src="js/demo.js"></script>
+    <script src="js/charts.js"></script>
+    <script src="js/scene.js"></script>
     <script src="js/app.js"></script>
 </body>
 </html>
