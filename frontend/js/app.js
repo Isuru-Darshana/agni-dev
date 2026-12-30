@@ -6,7 +6,7 @@
 // ============================================
 
 const API_CONFIG = {
-    BACKEND_URL: 'http://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com',
+    BACKEND_URL: '',
     WS_URL: 'ws://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com:8080',
     FETCH_INTERVAL: 5000,
     // Planned: the load balancer has no listener on port 8080 yet
