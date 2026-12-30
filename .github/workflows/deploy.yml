@@ -5,13 +5,24 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Never run at the same time as another deploy or a rollback drill
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy-production:
     name: Deploy to Production
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
     environment: production
+    timeout-minutes: 45
     env:
+      AWS_REGION: ap-south-1
+      CLUSTER: agni-guard-cluster
+      SERVICE: agni-guard-backend-production
+      CONTAINER: agni-guard-backend
+      SITE_URL: https://d3ohbekocsl7zs.cloudfront.net
       # Secrets can't be used in a step's `if`, so expose the ID as an env variable
       CF_ID: ${{ secrets.CLOUDFRONT_DIST_ID }}
 
@@ -39,24 +50,40 @@ jobs:
             --repository-name agni-guard-backend \
             --region ap-south-1
 
+      # Without provenance, each push adds 1 image to ECR instead of 3. ECR keeps
+      # only the newest 5, and a rollback needs the previous image to still exist.
       - name: Build and push Docker image
+        id: image
         env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          IMAGE_TAG: ${{ github.sha }}
+          REPOSITORY: ${{ steps.login-ecr.outputs.registry }}/agni-guard-backend
         run: |
-          docker build -t $ECR_REGISTRY/agni-guard-backend:$IMAGE_TAG ./backend
-          docker tag $ECR_REGISTRY/agni-guard-backend:$IMAGE_TAG \
-            $ECR_REGISTRY/agni-guard-backend:latest
-          docker push $ECR_REGISTRY/agni-guard-backend:$IMAGE_TAG
-          docker push $ECR_REGISTRY/agni-guard-backend:latest
+          docker build --provenance=false -t "$REPOSITORY:$GITHUB_SHA" ./backend
+          docker push "$REPOSITORY:$GITHUB_SHA"
+          echo "repository=$REPOSITORY" >> "$GITHUB_OUTPUT"
 
       - name: Deploy to ECS production
+        env:
+          REPOSITORY: ${{ steps.image.outputs.repository }}
+        run: bash .github/scripts/ecs-deploy.sh "$REPOSITORY:$GITHUB_SHA"
+
+      # Terraform needs this tag to create the service from scratch. It only moves
+      # after a verified deploy, so it never points at an image that failed.
+      - name: Update the latest tag
+        env:
+          REPOSITORY: ${{ steps.image.outputs.repository }}
         run: |
-          aws ecs update-service \
-            --cluster agni-guard-cluster \
-            --service agni-guard-backend-production \
-            --force-new-deployment \
-            --region ap-south-1
+          docker tag "$REPOSITORY:$GITHUB_SHA" "$REPOSITORY:latest"
+          docker push "$REPOSITORY:latest"
+
+      - name: Check /ready (warning only)
+        run: |
+          for attempt in 1 2 3; do
+            STATUS="$(curl -s -m 15 -o ready.json -w '%{http_code}' "$SITE_URL/ready" || true)"
+            echo "Attempt $attempt: HTTP $STATUS $(cat ready.json 2>/dev/null || true)"
+            if [ "$STATUS" = 200 ]; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
+          done
+          echo "::warning::$SITE_URL/ready did not return 200 after 3 attempts. The deploy itself succeeded."
 
       - name: Deploy frontend to S3
         run: |
@@ -73,5 +100,5 @@ jobs:
       - name: Deployment complete
         run: |
           echo "✅ Docker image pushed to ECR"
-          echo "✅ ECS service updated"
+          echo "✅ ECS service updated and verified"
           echo "✅ Frontend deployed to S3"
