@@ -60,15 +60,19 @@ resource "aws_cloudfront_distribution" "this" {
     cache_policy_id        = data.aws_cloudfront_cache_policy.optimized.id
   }
 
-  # Every API route is read-only
-  ordered_cache_behavior {
-    path_pattern             = "/api/*"
-    target_origin_id         = local.alb_origin_id
-    viewer_protocol_policy   = "redirect-to-https"
-    allowed_methods          = ["GET", "HEAD", "OPTIONS"]
-    cached_methods           = ["GET", "HEAD"]
-    cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
-    origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer.id
+  # Backend routes, all read-only
+  dynamic "ordered_cache_behavior" {
+    for_each = ["/api/*", "/ready"]
+
+    content {
+      path_pattern             = ordered_cache_behavior.value
+      target_origin_id         = local.alb_origin_id
+      viewer_protocol_policy   = "redirect-to-https"
+      allowed_methods          = ["GET", "HEAD", "OPTIONS"]
+      cached_methods           = ["GET", "HEAD"]
+      cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
+      origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer.id
+    }
   }
 
   # CloudFront caches errors for 10 seconds by default, even when caching is disabled
