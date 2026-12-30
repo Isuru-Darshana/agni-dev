@@ -3,6 +3,8 @@ name: Deploy
 on:
   push:
     branches: [main]
+    # Skipped only when every changed file is Markdown
+    paths-ignore: ['**.md']
   workflow_dispatch:
 
 # Never run at the same time as another deploy or a rollback drill
