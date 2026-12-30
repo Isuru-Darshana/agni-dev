@@ -1174,6 +1174,11 @@ h6 { font-size: var(--font-size-base); }
     letter-spacing: 0.05em;
 }
 
+.risk-value.unknown {
+    background-color: var(--gray-500);
+    color: var(--white);
+}
+
 .risk-value.low {
     background-color: var(--safe-color);
     color: var(--white);

@@ -41,7 +41,7 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 50 passing |
+| Test Cases | 80 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
@@ -77,11 +77,11 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 │                          │                                  │
 │              ┌───────────┴───────────┐                      │
 │              │                       │                      │
-│         REST API              WebSocket (8080)              │
+│         REST API              WebSocket (planned)           │
 │              │                       │                      │
 │              └───────────┬───────────┘                      │
 │                          │                                  │
-│                  CloudFront CDN                             │
+│                  CloudFront CDN (planned)                   │
 │                          │                                  │
 │                   S3 Frontend                               │
 │              (Static Dashboard)                             │
@@ -94,12 +94,12 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 
 ```
 agni-dev/
-├── backend/                    # Node.js REST API + WebSocket server
+├── backend/                    # Node.js REST API + WebSocket server (WebSocket not exposed yet)
 │   ├── server.js               # Main application entry point
 │   ├── package.json            # Dependencies and scripts
 │   ├── Dockerfile              # Multi-stage container build
 │   └── tests/
-│       └── api.test.js         # Jest + Supertest test suite (50 tests)
+│       └── api.test.js         # Jest + Supertest test suite (80 tests)
 │
 ├── frontend/                   # Static dashboard
 │   ├── index.html              # Main dashboard page
@@ -120,7 +120,7 @@ agni-dev/
 │       ├── alb/                # Application Load Balancer
 │       ├── iam/                # IAM roles and policies
 │       ├── s3/                 # S3 bucket for frontend
-│       ├── cloudfront/         # CloudFront distribution
+│       ├── cloudfront/         # CloudFront distribution (planned)
 │       └── secrets/            # Secrets Manager
 │
 └── .github/
@@ -177,7 +177,7 @@ Push to main → Build Docker Image
              → Push to AWS ECR
              → Force Deploy to ECS Fargate
              → Sync Frontend to S3
-             → Invalidate CloudFront Cache
+             → Invalidate CloudFront Cache (planned, skipped until CloudFront exists)
 ```
 
 ### Multi-Environment Strategy
@@ -200,7 +200,7 @@ Push to main → Build Docker Image
 | ECR | Container registry | Lifecycle: keep last 5 images |
 | ALB | Load balancer | HTTP:80 → Container:3000 |
 | S3 | Frontend hosting | Public static website (`agni-guard-dashboard-355258598373`) |
-| CloudFront | CDN | Global edge distribution |
+| CloudFront | CDN | Planned, not live yet |
 | Secrets Manager | Credentials management | Injected at runtime |
 | CloudWatch | Logging | 30-day retention |
 
@@ -215,7 +215,7 @@ Push to main → Build Docker Image
 
 ```
 Internet → ALB (port 80) → ECS Security Group (port 3000)
-                         → WebSocket (port 8080)
+                         → WebSocket (port 8080, planned)
 ```
 
 ---
@@ -228,23 +228,31 @@ Base URL: `http://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com`
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/health` | Service health check |
-| GET | `/api/sensor-data` | All sensor readings (filtered) |
+| GET | `/health` | Service health check (used by ECS, does not call Google Sheets) |
+| GET | `/ready` | 200 if Google Sheets is reachable, otherwise 503 |
+| GET | `/api/sensor-data` | All sensor readings (filtered). Optional `since` parameter |
 | GET | `/api/sensor-data/latest` | Most recent valid reading |
-| GET | `/api/aggregate` | System-wide aggregated data |
-| GET | `/api/alerts` | Fire alert history |
+| GET | `/api/aggregate` | Latest system-wide aggregated data. Optional `since` parameter |
+| GET | `/api/alerts` | Fire alert history. Optional `since` parameter |
 
-### WebSocket
+#### Filtering by time
+
+`since` returns only readings taken at or after a given time, for example to skip old test data:
 
 ```
-ws://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com:8080
+GET /api/sensor-data?since=2026-07-01
+GET /api/alerts?since=2026-07-01T00:00:00Z
 ```
 
-Broadcasts sensor data every 5 seconds to all connected clients.
+Times without an offset are read as Sri Lanka time (UTC+05:30), like the sheet timestamps. Set `SHEET_UTC_OFFSET` on the backend to change this. An invalid value returns 400. `/api/aggregate` returns 404 when no row is recent enough.
+
+### WebSocket (planned)
+
+Not live yet: the load balancer has no listener on port 8080, so the dashboard polls the REST API instead. Once exposed, the server will broadcast sensor data every 5 seconds to all connected clients.
 
 ### Data Source
 
-Google Sheets via service account authentication using `google-spreadsheet` v4 and `google-auth-library`. Data is read from the `NodeData` sheet tab using dynamic header mapping (`buildHeaderMap`) to handle schema variations. The `getVal` function supports both named property access (for test mocks) and `_rawData` array access (for real Google Sheets rows).
+Google Sheets via service account authentication using `google-spreadsheet` v4 and `google-auth-library`. Data is read from the `NodeData`, `AggregateData` and `Alerts` tabs. At startup, `buildHeaderMap` reads the header row of each tab, so values are looked up by column name within their own tab. Restart the backend after changing a header row.
 
 ---
 
@@ -254,7 +262,9 @@ Google Sheets via service account authentication using `google-spreadsheet` v4 a
 
 Features:
 
-- Real-time sensor data via WebSocket
+- Sensor data polled from the REST API (WebSocket updates are planned)
+- Nodes shown as OFFLINE when their last reading is older than 35 minutes, with a "last seen" time
+- Fire risk level taken from the most severe stage reported by any online node, or shown as unknown without current data
 - Multi-node monitoring support
 - Fire stage indicators (NORMAL / ALERT / ELEVATED / CRITICAL)
 - Temperature, humidity, pressure, gas resistance display
@@ -327,7 +337,10 @@ server.js  |   100   |  82.92   |   100   |   100   | (short-circuit ||)
 | Suite | Tests | What is Covered |
 |-------|-------|-----------------|
 | Health Endpoint | 4 | `/health` all response fields |
+| GET /ready | 5 | Reachable, failing, slow and uninitialised sheets |
 | GET /api/sensor-data | 11 | All sensor fields, types, filtering |
+| GET /api/sensor-data?since | 16 | Date formats, timezones, invalid values |
+| since on /api/aggregate and /api/alerts | 7 | Range filtering, empty results, invalid values |
 | GET /api/sensor-data/latest | 5 | Latest valid row, 404 handling |
 | GET /api/aggregate | 7 | System summary, counts, averages |
 | GET /api/alerts | 6 | Alert fields, resolved status |
@@ -335,8 +348,9 @@ server.js  |   100   |  82.92   |   100   |   100   | (short-circuit ||)
 | 503 when not ready | 4 | All endpoints before sheets init |
 | 500 when sheet throws | 4 | Error propagation per endpoint |
 | 404 no valid rows | 2 | Empty and invalid row sets |
-| Internal helpers | 5 | buildHeaderMap, initSheet, getVal |
-| **Total** | **50** | |
+| Internal helpers | 4 | buildHeaderMap, initSheet, missing columns |
+| Column mapping | 3 | NodeData, AggregateData and Alerts each use their own columns |
+| **Total** | **80** | |
 
 ### Coverage Strategy
 
@@ -391,7 +405,7 @@ Region: ap-south-1
 | `alb` | ALB + listener + target group + security group |
 | `iam` | Execution role + task role + inline policies + policy attachments |
 | `s3` | S3 bucket + website config + public access block + bucket policy |
-| `cloudfront` | CloudFront distribution reference |
+| `cloudfront` | CloudFront distribution reference (planned) |
 | `secrets` | Secrets Manager secret reference |
 
 **Total AWS resources managed: 20**

@@ -7,6 +7,8 @@ RUN npm ci --omit=dev
 # Stage 2: Production
 FROM node:26-alpine AS production
 WORKDIR /app
+# Pick up security fixes released since the base image was built
+RUN apk upgrade --no-cache
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY server.js ./
 COPY package.json ./
