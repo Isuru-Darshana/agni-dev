@@ -107,7 +107,7 @@ agni-dev/
 ├── frontend/                   # Static dashboard
 │   ├── index.html              # Main dashboard page
 │   ├── css/
-│   │   └── styles.css          # Dashboard styles
+│   │   └── style.css           # Dashboard styles
 │   └── js/
 │       └── app.js              # Dashboard logic + API integration
 │
@@ -127,10 +127,13 @@ agni-dev/
 │       └── secrets/            # Secrets Manager
 │
 └── .github/
+    ├── scripts/
+    │   └── ecs-deploy.sh       # ECS deploy and verification, used by deploy and drill
     └── workflows/
         ├── ci.yml              # Continuous Integration pipeline
         ├── security.yml        # Security scanning pipeline
-        └── deploy.yml          # Continuous Deployment pipeline
+        ├── deploy.yml          # Continuous Deployment pipeline
+        └── rollback-drill.yml  # Manual rollback drill
 ```
 
 ---
@@ -141,10 +144,10 @@ agni-dev/
 
 #### 1. CI Pipeline (`ci.yml`)
 
-Triggered on every push and pull request.
+Triggered on pushes to `main` or `dev`, and on pull requests to `main`.
 
 ```
-Push/PR → Install Dependencies → Lint (ESLint)
+Push/PR → Install Dependencies → Lint (ESLint, including security rules)
         → Run Tests (Jest + Supertest)
         → Generate Coverage Report
         → Upload Coverage Artifact
@@ -158,19 +161,18 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 #### 2. Security Pipeline (`security.yml`)
 
-Triggered on every push and pull request.
+Triggered on pushes to `main` or `dev`, on pull requests to `main`, and every Monday at 08:00 UTC.
 
 ```
 Push/PR → Secret Scanning (Gitleaks)
         → Static Analysis (CodeQL)
         → Container Scanning (Trivy)
         → Dependency Audit (npm audit)
-        → SAST (ESLint security rules)
 ```
 
 #### 3. Deploy Pipeline (`deploy.yml`)
 
-Triggered on push to `main`, or manually from the Actions tab.
+Triggered on push to `main`, or manually from the Actions tab. A push that changes only Markdown files does not deploy.
 
 ```
 Push to main → Build Docker image tagged with the commit SHA
@@ -405,11 +407,7 @@ npm install
 npm test
 ```
 
-### Coverage Report
-
-```bash
-npm run test:coverage
-```
+`npm test` also prints the coverage report.
 
 ### Results
 
