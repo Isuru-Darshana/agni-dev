@@ -8,6 +8,7 @@ const WebSocket = require('ws');
 require('dotenv').config();
 
 const app = express();
+app.disable('x-powered-by');
 app.use(cors());
 app.use(express.json());
 
@@ -19,6 +20,9 @@ let doc = null;
 const NODE_DATA = 1;
 const AGGREGATE_DATA = 2;
 const ALERTS = 3;
+
+// Shown to visitors instead of the real error, which can name the Google project. The log has the details.
+const READ_ERROR = 'Could not read the sensor data';
 
 // Column positions for each tab: tab position → { column name: column position }
 const headerMaps = new Map();
@@ -109,7 +113,24 @@ if (process.env.NODE_ENV !== 'test') {
 }
 
 // ── Helper: Read a tab as { column name: value } rows ─
-async function readRows(index) {
+// Google allows 60 reads a minute, so all requests share one read per tab for a short time.
+// Failed reads are not kept, so the next request tries again.
+let sheetCacheMs = parseInt(process.env.SHEET_CACHE_MS ?? '15000');
+const rowCache = new Map();
+
+function readRows(index) {
+  const cached = rowCache.get(index);
+  if (cached && Date.now() < cached.expires) return cached.rows;
+
+  const entry = { rows: fetchRows(index), expires: Date.now() + sheetCacheMs };
+  rowCache.set(index, entry);
+  entry.rows.catch(() => {
+    if (rowCache.get(index) === entry) rowCache.delete(index);
+  });
+  return entry.rows;
+}
+
+async function fetchRows(index) {
   const rows = await doc.sheetsByIndex[index].getRows();
   const columns = Object.entries(headerMaps.get(index) || {});
   return rows.map(row => row._rawData
@@ -126,6 +147,13 @@ function getVal(row, name) {
 function isValidRow(row) {
   const nodeId = parseInt(getVal(row, 'Node ID'));
   return !isNaN(nodeId) && nodeId > 0;
+}
+
+// ── Helper: Parse battery charge ──────────────────────
+// A node sends 255 when it cannot read its battery gauge. That is unknown (null), not a charge.
+function parseCharge(value) {
+  const charge = parseFloat(value);
+  return charge >= 0 && charge <= 100 ? charge : null;
 }
 
 // ── Helper: Parse NodeData Row ────────────────────────
@@ -153,9 +181,10 @@ function parseNodeRow(row) {
     tempRate:      parseFloat(getVal(row, 'Temp Rate (°C/min)'))   || 0,
     humidityRate:  parseFloat(getVal(row, 'Humidity Rate (%/min)'))|| 0,
     gasRate:       parseFloat(getVal(row, 'Gas Rate (Ω/min)'))     || 0,
-    soc:           parseFloat(getVal(row, 'SOC (%)'))              || 0,
+    soc:           parseCharge(getVal(row, 'SOC (%)')),
     rssi:          parseInt(getVal(row, 'RSSI (dBm)'))             || 0,
-    interval:      parseFloat(getVal(row, 'Interval (min)'))       || 0
+    interval:      parseFloat(getVal(row, 'Interval (min)'))       || 0,
+    seq:           parseInt(getVal(row, 'Seq'))                    || 0
   };
 }
 
@@ -202,8 +231,51 @@ function parseSince(req, res, next) {
   next();
 }
 
+// ── Helper: Drop rows that add nothing new ────────────
+// The central node uploads a node's last reading again and again until a new one arrives.
+// Keeps the first copy of each reading and the first row of each offline period.
+const READING_COLUMNS = ['Seq', 'PM2.5 (µg/m³)', 'PM10 (µg/m³)', 'Gas R (Ω)', 'T680 (°C)', 'H680 (%)', 'RSSI (dBm)'];
+
+function dropRepeats(rows) {
+  const lastReading = new Map();
+  const lastOnline = new Map();
+  return rows.filter(row => {
+    const nodeId = parseInt(getVal(row, 'Node ID'));
+    const online = getVal(row, 'Online') === 'Online';
+    const wasOnline = lastOnline.get(nodeId);
+    lastOnline.set(nodeId, online);
+    if (!online) return wasOnline !== false;
+
+    const reading = JSON.stringify(READING_COLUMNS.map(name => getVal(row, name)));
+    const isNew = reading !== lastReading.get(nodeId);
+    lastReading.set(nodeId, reading);
+    // After an offline period the same reading is still old news
+    if (!isNew) lastOnline.set(nodeId, wasOnline);
+    return isNew;
+  });
+}
+
+// ── Helper: Last reading and last row of each node ────
+function latestRows(rows) {
+  const latest = new Map();
+  rows.forEach(row => {
+    const nodeId = parseInt(getVal(row, 'Node ID'));
+    latest.set(`${nodeId} any`, row);
+    if (getVal(row, 'Online') === 'Online') latest.set(`${nodeId} online`, row);
+  });
+  return new Set(latest.values());
+}
+
 // ── REST API Endpoints ────────────────────────────────
 
+// Readings change all the time, so browsers and CloudFront must not keep them
+app.use('/api', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+// With ?view=dashboard, repeated uploads are left out, and each node's last reading is always
+// included, even when it is older than since, so the page can say when a node was last seen
 app.get('/api/sensor-data', parseSince, async (req, res) => {
   if (!sheetsReady) {
     return res.status(503).json({ error: 'Service initializing' });
@@ -213,10 +285,15 @@ app.get('/api/sensor-data', parseSince, async (req, res) => {
     console.log(`Fetched ${rows.length} rows from NodeData`);
     const validRows = rows.filter(row => isValidRow(row) && req.isInRange(row));
     console.log(`Valid rows: ${validRows.length}`);
+    if (req.query.view === 'dashboard') {
+      const distinct = dropRepeats(rows.filter(isValidRow));
+      const latest = latestRows(distinct);
+      return res.json(distinct.filter(row => latest.has(row) || req.isInRange(row)).map(parseNodeRow));
+    }
     res.json(validRows.map(parseNodeRow));
   } catch (error) {
     console.error('Error fetching sensor data:', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: READ_ERROR });
   }
 });
 
@@ -242,7 +319,7 @@ app.get('/api/sensor-data/latest', async (req, res) => {
     res.json(parseNodeRow(lastValidRow));
   } catch (error) {
     console.error('Error fetching latest data:', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: READ_ERROR });
   }
 });
 
@@ -256,11 +333,17 @@ app.get('/api/aggregate', parseSince, async (req, res) => {
     if (!latestRow) {
       return res.status(404).json({ error: 'No valid data found' });
     }
+    // When uploads stop, the last row stays in the sheet, so its nodes are no longer online.
+    // Same limits as the central node: 35 minutes, or 125 in rain
+    const limitMinutes = getVal(latestRow, 'Stage Name') === 'RAIN' ? 125 : 35;
+    const stale = !(Date.now() - parseTimestamp(getVal(latestRow, 'Timestamp')) <= limitMinutes * 60000);
+    const totalNodes = parseInt(getVal(latestRow, 'Total Nodes'))   || 0;
     res.json({
       timestamp:     getVal(latestRow, 'Timestamp'),
-      totalNodes:    parseInt(getVal(latestRow, 'Total Nodes'))    || 0,
-      online:        parseInt(getVal(latestRow, 'Online'))          || 0,
-      offline:       parseInt(getVal(latestRow, 'Offline'))         || 0,
+      stale,
+      totalNodes,
+      online:        stale ? 0 : parseInt(getVal(latestRow, 'Online')) || 0,
+      offline:       stale ? totalNodes : parseInt(getVal(latestRow, 'Offline')) || 0,
       tempAvg:       parseFloat(getVal(latestRow, 'Temp Avg'))      || 0,
       humidityAvg:   parseFloat(getVal(latestRow, 'Humidity Avg'))  || 0,
       pm25Avg:       parseFloat(getVal(latestRow, 'PM2.5 Avg'))     || 0,
@@ -276,7 +359,7 @@ app.get('/api/aggregate', parseSince, async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching aggregate:', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: READ_ERROR });
   }
 });
 
@@ -295,7 +378,7 @@ app.get('/api/alerts', parseSince, async (req, res) => {
     })));
   } catch (error) {
     console.error('Error fetching alerts:', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: READ_ERROR });
   }
 });
 
@@ -320,7 +403,8 @@ if (process.env.NODE_ENV !== 'test') {
   });
 
   setInterval(async () => {
-    if (!sheetsReady) return;
+    // Reading the sheet with nobody connected would only use up the Google quota
+    if (!sheetsReady || wss.clients.size === 0) return;
     try {
       const nodeRows = await readRows(NODE_DATA);
       const aggRows  = await readRows(AGGREGATE_DATA);
@@ -381,6 +465,10 @@ app.setTestMode = (ready = true) => {
   if (ready) doc = new GoogleSpreadsheet();
 };
 app.getDoc = () => doc;
+app.setSheetCacheForTest = ms => {
+  sheetCacheMs = ms;
+  rowCache.clear();
+};
 app.buildHeaderMapForTest = buildHeaderMap;
 app.initSheetForTest = initSheet;
 

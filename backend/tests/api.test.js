@@ -1,5 +1,6 @@
 process.env.NODE_ENV = 'test';
 process.env.READY_TIMEOUT_MS = '50';
+process.env.SHEET_CACHE_MS = '0'; // Each test mocks its own sheet rows
 
 const request = require('supertest');
 
@@ -643,6 +644,105 @@ describe('AGNI GUARD Backend API', () => {
     });
   });
 
+  // ── Dashboard View ───────────────────────────────────
+  describe('GET /api/sensor-data?view=dashboard', () => {
+    const reading = (nodeId, time, seq, online = 'Online') =>
+      ({ 'Node ID': String(nodeId), Timestamp: `7/1/2026 ${time}`, Seq: String(seq), Online: online });
+    const get = async (rows, query = {}) => {
+      app.setTestMode(true);
+      app.getDoc().sheetsByIndex[1].getRows.mockResolvedValueOnce(rows);
+      const res = await request(app).get('/api/sensor-data').query({ view: 'dashboard', ...query });
+      return res.body.map(r => [r.nodeId, r.timestamp.split(' ')[1], r.online]);
+    };
+
+    test('leaves out repeated uploads, per node', async () => {
+      expect(await get([
+        reading(1, '9:00:00', 1), reading(2, '9:00:10', 1), reading(1, '9:00:35', 1),
+        reading(2, '9:00:45', 1), reading(1, '9:15:00', 2)
+      ])).toEqual([[1, '9:00:00', true], [2, '9:00:10', true], [1, '9:15:00', true]]);
+    });
+
+    test('keeps one row for each offline period, and the same old reading does not end it', async () => {
+      expect(await get([
+        reading(1, '9:00:00', 1), reading(1, '9:36:00', 1, 'Offline'), reading(1, '9:37:00', 1, 'Offline'),
+        reading(1, '9:38:00', 1), reading(1, '9:39:00', 1, 'Offline'), reading(1, '9:50:00', 2)
+      ])).toEqual([[1, '9:00:00', true], [1, '9:36:00', false], [1, '9:50:00', true]]);
+    });
+
+    test('includes the last reading of a node that is older than since', async () => {
+      expect(await get([
+        reading(1, '8:00:00', 1), reading(1, '8:15:00', 2), reading(2, '9:30:00', 1)
+      ], { since: '2026-07-01T09:00:00' })).toEqual([[1, '8:15:00', true], [2, '9:30:00', true]]);
+    });
+  });
+
+  // ── Safe Responses ───────────────────────────────────
+  describe('Safe responses', () => {
+    test('errors do not reveal details of the Google project', async () => {
+      app.setTestMode(true);
+      app.getDoc().sheetsByIndex[1].getRows.mockRejectedValueOnce(new Error('consumer project_number:123'));
+      const res = await request(app).get('/api/sensor-data');
+      expect(res.body).toEqual({ error: 'Could not read the sensor data' });
+    });
+
+    test('readings are never cached', async () => {
+      const res = await request(app).get('/api/sensor-data');
+      expect(res.headers['cache-control']).toBe('no-store');
+    });
+
+    test.each([['54', 54], ['0', 0], ['255', null], ['', null]])('battery %p reads as %p', async (value, expected) => {
+      app.setTestMode(true);
+      app.getDoc().sheetsByIndex[1].getRows.mockResolvedValueOnce([{ 'Node ID': '1', 'SOC (%)': value }]);
+      const res = await request(app).get('/api/sensor-data');
+      expect(res.body[0].soc).toBe(expected);
+    });
+
+    test.each([['NORMAL', 34, 2], ['NORMAL', 36, 0], ['RAIN', 124, 2], ['RAIN', 126, 0]])(
+      'aggregate at %s, %i min old, counts %i online', async (stage, minutes, online) => {
+        jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-01T09:00:00+05:30') + minutes * 60000);
+        app.setTestMode(true);
+        app.getDoc().sheetsByIndex[2].getRows.mockResolvedValueOnce([
+          { Timestamp: '7/1/2026 9:00:00', 'Total Nodes': '2', Online: '2', 'Stage Name': stage }
+        ]);
+        const res = await request(app).get('/api/aggregate');
+        expect(res.body).toMatchObject({ online, offline: 2 - online, stale: online === 0 });
+      });
+  });
+
+  // ── Sheet Cache ──────────────────────────────────────
+  describe('Sheet cache', () => {
+    beforeEach(() => {
+      app.setTestMode(true);
+      app.setSheetCacheForTest(15000);
+    });
+
+    afterEach(() => {
+      app.setSheetCacheForTest(0);
+    });
+
+    test('many requests share one Google Sheets read', async () => {
+      const { getRows } = app.getDoc().sheetsByIndex[1];
+      await Promise.all([1, 2, 3].map(() => request(app).get('/api/sensor-data')));
+      await request(app).get('/api/sensor-data/latest');
+      expect(getRows).toHaveBeenCalledTimes(1);
+    });
+
+    test('reads again once the cache has expired', async () => {
+      const { getRows } = app.getDoc().sheetsByIndex[1];
+      await request(app).get('/api/sensor-data');
+      const later = Date.now() + 15001;
+      jest.spyOn(Date, 'now').mockReturnValue(later);
+      await request(app).get('/api/sensor-data');
+      expect(getRows).toHaveBeenCalledTimes(2);
+    });
+
+    test('a failed read is not kept', async () => {
+      app.getDoc().sheetsByIndex[1].getRows.mockRejectedValueOnce(new Error('Quota exceeded'));
+      expect((await request(app).get('/api/sensor-data')).statusCode).toBe(500);
+      expect((await request(app).get('/api/sensor-data')).statusCode).toBe(200);
+    });
+  });
+
   // ── buildHeaderMap / initSheet / getVal ──────────────
   describe('Internal helpers', () => {
     beforeEach(() => {
@@ -706,11 +806,12 @@ describe('AGNI GUARD Backend API', () => {
       const res = await request(app).get('/api/sensor-data');
       expect(res.body[0]).toMatchObject({
         timestamp: '6/28/2026 22:50:41', nodeId: 1, online: true, temp680: 28.5,
-        tempFused: 28.2, riskScore: 35.5, stageName: 'ALERT', soc: 87, interval: 10
+        tempFused: 28.2, riskScore: 35.5, stageName: 'ALERT', soc: 87, interval: 10, seq: 42
       });
     });
 
     test('AggregateData', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-06-28T22:55:00+05:30'));
       useRawRow(2, [
         '6/28/2026 22:50:41', '3', '2', '1', '28.2', '27', '29', '2', '64.4', '60', '68',
         '8', '1013.25', '1013', '1014', '1', '45', '40', '50', '10', '62', '60', '64',
@@ -719,7 +820,7 @@ describe('AGNI GUARD Backend API', () => {
       ]);
       const res = await request(app).get('/api/aggregate');
       expect(res.body).toEqual({
-        timestamp: '6/28/2026 22:50:41', totalNodes: 3, online: 2, offline: 1,
+        timestamp: '6/28/2026 22:50:41', stale: false, totalNodes: 3, online: 2, offline: 1,
         tempAvg: 28.2, humidityAvg: 64.4, pm25Avg: 45, gasRatioAvg: 0.376,
         riskAvg: 35.5, riskMax: 51, fireStage: 2, stageName: 'ELEVATED',
         normalCount: 1, alertCount: 4, elevatedCount: 5, criticalCount: 6
