@@ -7,8 +7,8 @@
 
 A multi-sensor IoT wildfire early detection system deployed for the Knuckles Conservation Forest, Sri Lanka. This repository contains the complete DevOps implementation including CI/CD pipelines, containerized backend, Infrastructure as Code, and a real-time monitoring dashboard.
 
-**Live Dashboard:** http://agni-guard-dashboard-355258598373.s3-website.ap-south-1.amazonaws.com  
-**Backend API:** http://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com
+**Live Dashboard:** https://d3ohbekocsl7zs.cloudfront.net  
+**Backend API:** https://d3ohbekocsl7zs.cloudfront.net/api
 
 ---
 
@@ -81,7 +81,7 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 │              │                       │                      │
 │              └───────────┬───────────┘                      │
 │                          │                                  │
-│                  CloudFront CDN (planned)                   │
+│                   CloudFront (HTTPS)                        │
 │                          │                                  │
 │                   S3 Frontend                               │
 │              (Static Dashboard)                             │
@@ -120,7 +120,7 @@ agni-dev/
 │       ├── alb/                # Application Load Balancer
 │       ├── iam/                # IAM roles and policies
 │       ├── s3/                 # S3 bucket for frontend
-│       ├── cloudfront/         # CloudFront distribution (planned)
+│       ├── cloudfront/         # CloudFront distribution
 │       └── secrets/            # Secrets Manager
 │
 └── .github/
@@ -177,7 +177,7 @@ Push to main → Build Docker Image
              → Push to AWS ECR
              → Force Deploy to ECS Fargate
              → Sync Frontend to S3
-             → Invalidate CloudFront Cache (planned, skipped until CloudFront exists)
+             → Invalidate CloudFront Cache
 ```
 
 ### Multi-Environment Strategy
@@ -200,7 +200,7 @@ Push to main → Build Docker Image
 | ECR | Container registry | Lifecycle: keep last 5 images |
 | ALB | Load balancer | HTTP:80 → Container:3000 |
 | S3 | Frontend hosting | Public static website (`agni-guard-dashboard-355258598373`) |
-| CloudFront | CDN | Planned, not live yet |
+| CloudFront | HTTPS and CDN | S3 by default, `/api/*` and `/ready` to the ALB without caching |
 | Secrets Manager | Credentials management | Injected at runtime |
 | CloudWatch | Logging | 30-day retention |
 
@@ -222,7 +222,7 @@ Internet → ALB (port 80) → ECS Security Group (port 3000)
 
 ## Backend API
 
-Base URL: `http://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com`
+Base URL: `https://d3ohbekocsl7zs.cloudfront.net`. CloudFront passes `/api/*` and `/ready` to the backend. `/health` is only used by the load balancer, at `http://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com/health`.
 
 ### Endpoints
 
@@ -258,7 +258,7 @@ Google Sheets via service account authentication using `google-spreadsheet` v4 a
 
 ## Frontend Dashboard
 
-**URL:** http://agni-guard-dashboard-355258598373.s3-website.ap-south-1.amazonaws.com
+**URL:** https://d3ohbekocsl7zs.cloudfront.net
 
 Features:
 
@@ -405,7 +405,7 @@ Region: ap-south-1
 | `alb` | ALB + listener + target group + security group |
 | `iam` | Execution role + task role + inline policies + policy attachments |
 | `s3` | S3 bucket + website config + public access block + bucket policy |
-| `cloudfront` | CloudFront distribution reference (planned) |
+| `cloudfront` | CloudFront distribution for the dashboard and API |
 | `secrets` | Secrets Manager secret reference |
 
 **Total AWS resources managed: 20**
