@@ -1,0 +1,151 @@
+name: Rollback Drill
+
+# Deploys an image that fails its health check on purpose, to prove that ECS
+# rolls back to the previous version. The previous task keeps serving throughout.
+on:
+  workflow_dispatch:
+
+# Never run at the same time as a deploy
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  drill:
+    name: Rollback Drill
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    timeout-minutes: 45
+    env:
+      AWS_REGION: ap-south-1
+      CLUSTER: agni-guard-cluster
+      SERVICE: agni-guard-backend-production
+      CONTAINER: agni-guard-backend
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
+
+      - name: Login to ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Check that the drill is safe to run
+        id: before
+        run: |
+          SERVICE_JSON="$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+            --query 'services[0]' --output json)"
+          jq -e '.deploymentConfiguration.deploymentCircuitBreaker | .enable and .rollback' <<< "$SERVICE_JSON" > /dev/null \
+            || { echo "::error::Automatic rollback is off, so the drill would leave a broken deployment."; exit 1; }
+          jq -e '(.deployments | length == 1) and .runningCount == .desiredCount and .runningCount > 0' <<< "$SERVICE_JSON" > /dev/null \
+            || { echo "::error::The service is not stable."; exit 1; }
+
+          TASK="$(aws ecs list-tasks --cluster "$CLUSTER" --service-name "$SERVICE" --desired-status RUNNING \
+            --query 'taskArns[0]' --output text)"
+          CONTAINER_JSON="$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK" --output json \
+            | jq -c --arg name "$CONTAINER" '.tasks[0].containers[] | select(.name == $name)')"
+          IMAGE="$(jq -r .image <<< "$CONTAINER_JSON")"
+          DIGEST="$(jq -r .imageDigest <<< "$CONTAINER_JSON")"
+
+          # ECR keeps only the newest 5 images, so repeated drills could expire the live one
+          NEWER="$(aws ecr describe-images --repository-name "$CONTAINER" --output json \
+            | jq --arg digest "$DIGEST" '
+                (.imageDetails[] | select(.imageDigest == $digest) | .imagePushedAt) as $live
+                | [.imageDetails[] | select(.imagePushedAt > $live)] | length')"
+          [ -n "$NEWER" ] || { echo "::error::The live image is no longer in ECR."; exit 1; }
+          [ "$NEWER" -lt 3 ] || { echo "::error::$NEWER images are newer than the live one. Run a normal deploy before another drill."; exit 1; }
+
+          {
+            echo "revision=$(jq -r .taskDefinition <<< "$SERVICE_JSON")"
+            echo "image=$IMAGE"
+            echo "digest=$DIGEST"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Build and push the failing image
+        id: image
+        env:
+          IMAGE: ${{ steps.login-ecr.outputs.registry }}/agni-guard-backend:drill-${{ github.sha }}
+        run: |
+          docker build --provenance=false --build-arg FAIL_HEALTH_CHECK=true -t "$IMAGE" ./backend
+          docker push "$IMAGE"
+          echo "uri=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      # Expected to fail. The next step decides whether the drill passed.
+      - name: Deploy the failing image
+        id: deploy
+        continue-on-error: true
+        env:
+          IMAGE: ${{ steps.image.outputs.uri }}
+        run: bash .github/scripts/ecs-deploy.sh "$IMAGE"
+
+      - name: Check that ECS rolled back
+        env:
+          RESULT: ${{ steps.deploy.outputs.result }}
+          DRILL_REVISION: ${{ steps.deploy.outputs.new_revision }}
+          STARTED: ${{ steps.deploy.outputs.started_at }}
+          FAILED: ${{ steps.deploy.outputs.failed_at }}
+          FINISHED: ${{ steps.deploy.outputs.finished_at }}
+          REASON: ${{ steps.deploy.outputs.reason }}
+          OLD_REVISION: ${{ steps.before.outputs.revision }}
+          OLD_IMAGE: ${{ steps.before.outputs.image }}
+          OLD_DIGEST: ${{ steps.before.outputs.digest }}
+        run: |
+          REVISION="$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+            --query "services[0].deployments[?status=='PRIMARY'] | [0].taskDefinition" --output text)"
+          TASKS="$(aws ecs list-tasks --cluster "$CLUSTER" --service-name "$SERVICE" --desired-status RUNNING \
+            --query taskArns --output text)"
+          PROBLEMS=()
+          [ "$RESULT" = rolled_back ] || PROBLEMS+=("Expected a rollback, but the deploy result was '${RESULT:-none}'.")
+          [ "$REVISION" = "$OLD_REVISION" ] || PROBLEMS+=("The service is on $REVISION, not $OLD_REVISION.")
+          if [ -z "$TASKS" ] || [ "$TASKS" = None ]; then
+            PROBLEMS+=("The service has no running tasks.")
+          elif ! aws ecs describe-tasks --cluster "$CLUSTER" --tasks $TASKS --output json \
+            | jq -e --arg name "$CONTAINER" --arg image "$OLD_IMAGE" --arg digest "$OLD_DIGEST" '
+                all(.tasks[]; any(.containers[]; .name == $name and .image == $image and .imageDigest == $digest))' > /dev/null; then
+            PROBLEMS+=("Not every running task uses the previous image, $OLD_IMAGE.")
+          fi
+          if [ -z "$STARTED" ] || [ -z "$FAILED" ] || [ -z "$FINISHED" ]; then
+            PROBLEMS+=("ECS did not report all the rollback times.")
+          fi
+
+          utc() { if [ -n "$1" ]; then date -u -d "$1" '+%Y-%m-%d %H:%M:%S'; else echo "not reported"; fi; }
+          since_start() {
+            if [ -n "$STARTED" ] && [ -n "$1" ]; then
+              echo "$(( $(date -d "$1" +%s) - $(date -d "$STARTED" +%s) )) s"
+            else
+              echo "-"
+            fi
+          }
+          {
+            if [ ${#PROBLEMS[@]} -eq 0 ]; then echo "## ✅ Rollback drill passed"; else echo "## ❌ Rollback drill failed"; fi
+            echo
+            for PROBLEM in "${PROBLEMS[@]}"; do echo "- $PROBLEM"; done
+            echo
+            echo "| Event | Time (UTC) | Since start |"
+            echo "|---|---|---|"
+            echo "| Deployment started | $(utc "$STARTED") | $(since_start "$STARTED") |"
+            echo "| Failure detected, rollback started | $(utc "$FAILED") | $(since_start "$FAILED") |"
+            echo "| Rollback complete | $(utc "$FINISHED") | $(since_start "$FINISHED") |"
+            echo
+            echo "- Drill revision: \`${DRILL_REVISION:-none}\`"
+            echo "- Service is now on: \`$REVISION\`"
+            echo "- Previous image: \`$OLD_IMAGE\`"
+            echo "- ECS reason: ${REASON:-not reported}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          if [ ${#PROBLEMS[@]} -gt 0 ]; then
+            for PROBLEM in "${PROBLEMS[@]}"; do echo "::error::$PROBLEM"; done
+            echo "To restore the previous version: aws ecs update-service --cluster $CLUSTER --service $SERVICE --task-definition $OLD_REVISION --region $AWS_REGION"
+            exit 1
+          fi

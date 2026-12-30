@@ -162,6 +162,11 @@ resource "aws_ecs_service" "this" {
     container_port   = var.container_port
   }
 
+  # The deploy workflow registers a new revision for every release
+  lifecycle {
+    ignore_changes = [task_definition]
+  }
+
   tags = {
     Project     = var.project_name
     Environment = var.environment
