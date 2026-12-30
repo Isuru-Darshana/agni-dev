@@ -56,6 +56,6 @@ module "cloudfront" {
   source              = "./modules/cloudfront"
   project_name        = var.project_name
   environment         = var.environment
-  s3_bucket_domain    = module.s3.bucket_regional_domain
-  distribution_id     = var.cloudfront_distribution_id
+  s3_website_endpoint = module.s3.website_endpoint
+  alb_dns_name        = module.alb.dns_name
 }
