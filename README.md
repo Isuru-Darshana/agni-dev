@@ -37,18 +37,18 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 
 | Metric | Value |
 |--------|-------|
-| Backend tests | 80 passing |
+| Automated tests | 136 passing |
 | Statement coverage | 100% |
 | Function coverage | 100% |
 | Line coverage | 100% |
-| Branch coverage | 95.2% |
+| Branch coverage | 94.82% |
 | Detection time | To be measured in the v2.0 field test |
 | LoRa range | To be measured in the v2.0 field test |
 | Packet delivery rate | To be measured in the v2.0 field test |
 | Battery life (edge node) | To be measured in the v2.0 field test |
 | System uptime | To be measured in the v2.0 field test |
 
-Tests and coverage are for `backend/server.js` only. The dashboard code (`frontend/js/app.js`) has no automated tests.
+Coverage is for `backend/server.js` only. Of the 136 tests, 96 cover the backend and 40 cover the dashboard status rules (`frontend/js/status.js`). The rest of the dashboard code has no automated tests.
 
 ---
 
@@ -102,7 +102,8 @@ agni-dev/
 │   ├── package.json            # Dependencies and scripts
 │   ├── Dockerfile              # Multi-stage container build
 │   └── tests/
-│       └── api.test.js         # Jest + Supertest test suite (80 tests)
+│       ├── api.test.js         # Backend API tests (96 tests)
+│       └── status.test.js      # Dashboard status rule tests (40 tests)
 │
 ├── frontend/                   # Static dashboard
 │   ├── index.html              # Main dashboard page
@@ -155,9 +156,9 @@ Push/PR → Install Dependencies → Lint (ESLint, including security rules)
 
 **Test Results:**
 
-- 80 tests, all passing
+- 136 tests, all passing
 - 100% statement, function and line coverage
-- 95.2% branch coverage
+- 94.82% branch coverage
 
 #### 2. Security Pipeline (`security.yml`)
 
@@ -411,19 +412,19 @@ npm test
 
 ### Results
 
-From the CI run on `main` at commit `76f579a`:
+From the CI run for pull request #6 at commit `ba3af5d`:
 
 ```
 File       | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
 -----------|---------|----------|---------|---------|------------------------
-All files  |     100 |     95.2 |     100 |     100 |
- server.js |     100 |     95.2 |     100 |     100 | 1,38,62,135,183,268,291
+All files  |     100 |    94.82 |     100 |     100 |
+ server.js |     100 |    94.82 |     100 |     100 | 1,42,66,118,128,163,212,345,374
 
-Test Suites: 1 passed, 1 total
-Tests:       80 passed, 80 total
+Test Suites: 2 passed, 2 total
+Tests:       136 passed, 136 total
 ```
 
-Coverage is for `backend/server.js` only. The dashboard code has no automated tests.
+Coverage is for `backend/server.js` only. The dashboard status rules are tested but not included in the coverage figures.
 
 ### Test Stack
 
@@ -450,7 +451,11 @@ Coverage is for `backend/server.js` only. The dashboard code has no automated te
 | 404 no valid rows | 2 | Empty and invalid row sets |
 | Internal helpers | 4 | buildHeaderMap, initSheet, missing columns |
 | Column mapping | 3 | NodeData, AggregateData and Alerts each use their own columns |
-| **Total** | **80** | |
+| GET /api/sensor-data?view=dashboard | 3 | Repeated uploads left out, last reading kept |
+| Safe responses | 10 | General error messages, no caching, unknown and stale values |
+| Sheet cache | 3 | Shared reads, failed reads retried |
+| Dashboard status rules | 40 | Stages, silent nodes, alerts, daily summary, CSV export |
+| **Total** | **136** | |
 
 ---
 
