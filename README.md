@@ -30,7 +30,7 @@ A multi-sensor IoT wildfire early detection system deployed for the Knuckles Con
 
 ## System Overview
 
-AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in tropical forest environments. The system uses multi-sensor fusion combining BME688 gas resistance, BME280 environmental sensors, and PMS7003 particulate matter sensors to detect wildfire signatures with sub-10-minute detection time.
+AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in tropical forest environments. The system uses multi-sensor fusion combining BME680 gas resistance, BME280 environmental sensors, and PMS7003 particulate matter sensors to detect wildfire signatures with sub-10-minute detection time.
 
 ### Key Metrics
 
