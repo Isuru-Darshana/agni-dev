@@ -18,6 +18,7 @@ A multi-sensor IoT wildfire early detection system deployed for the Knuckles Con
 - [Architecture](#architecture)
 - [Repository Structure](#repository-structure)
 - [DevOps Pipeline](#devops-pipeline)
+- [Rollback](#rollback)
 - [Infrastructure](#infrastructure)
 - [Backend API](#backend-api)
 - [Frontend Dashboard](#frontend-dashboard)
@@ -30,22 +31,24 @@ A multi-sensor IoT wildfire early detection system deployed for the Knuckles Con
 
 ## System Overview
 
-AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in tropical forest environments. The system uses multi-sensor fusion combining BME688 gas resistance, BME280 environmental sensors, and PMS7003 particulate matter sensors to detect wildfire signatures with sub-10-minute detection time.
+AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in tropical forest environments. The system uses multi-sensor fusion combining BME680 gas resistance, BME280 environmental sensors, and PMS7003 particulate matter sensors to detect wildfire signatures. Detection time is evaluated in the v2.0 field test.
 
 ### Key Metrics
 
 | Metric | Value |
 |--------|-------|
-| Detection Time | < 10 minutes |
-| LoRa Range | > 2 km (field tested) |
-| Packet Delivery Rate | 100% |
-| Battery Life (edge node) | > 72 hours |
-| System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 80 passing |
-| Statement Coverage | 100% |
-| Function Coverage | 100% |
-| Line Coverage | 100% |
-| Branch Coverage | 82.92% |
+| Backend tests | 80 passing |
+| Statement coverage | 100% |
+| Function coverage | 100% |
+| Line coverage | 100% |
+| Branch coverage | 95.2% |
+| Detection time | To be measured in the v2.0 field test |
+| LoRa range | To be measured in the v2.0 field test |
+| Packet delivery rate | To be measured in the v2.0 field test |
+| Battery life (edge node) | To be measured in the v2.0 field test |
+| System uptime | To be measured in the v2.0 field test |
+
+Tests and coverage are for `backend/server.js` only. The dashboard code (`frontend/js/app.js`) has no automated tests.
 
 ---
 
@@ -56,7 +59,7 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 │                    FIELD DEPLOYMENT                          │
 │                                                             │
 │  [Edge Node 1]  [Edge Node 2]  ...  [Edge Node N]           │
-│  BME688/BME280                                              │
+│  BME680/BME280                                              │
 │  LoRa SX1278       LoRa P2P Communication                   │
 │       │                 │                                   │
 │       └────────┬────────┘                                   │
@@ -149,11 +152,9 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 50 test cases across 6 test suites
-- 100% statement coverage
-- 100% function coverage
-- 100% line coverage
-- 82.92% branch coverage
+- 80 tests, all passing
+- 100% statement, function and line coverage
+- 95.2% branch coverage
 
 #### 2. Security Pipeline (`security.yml`)
 
@@ -169,24 +170,103 @@ Push/PR → Secret Scanning (Gitleaks)
 
 #### 3. Deploy Pipeline (`deploy.yml`)
 
-Triggered on push to `main` branch only.
+Triggered on push to `main`, or manually from the Actions tab.
 
 ```
-Push to main → Build Docker Image
-             → Tag with Git SHA + :latest
-             → Push to AWS ECR
-             → Force Deploy to ECS Fargate
-             → Sync Frontend to S3
-             → Invalidate CloudFront Cache
+Push to main → Build Docker image tagged with the commit SHA
+             → Push the image to AWS ECR
+             → Register a new ECS task definition revision pinned to that SHA tag
+             → Update the ECS service to the new revision
+             → Wait until the service is stable
+             → Verify that the running tasks use the new revision and image
+                 (the run fails here if ECS rolled back)
+             → Move the latest tag to the new image
+             → Check /ready through CloudFront (warning only)
+             → Sync frontend to S3
+             → Invalidate CloudFront cache
 ```
+
+If the ECS deployment fails, the later steps don't run, so `latest` and the dashboard stay on the previous version.
+
+Deploys and rollback drills share a concurrency group (`production-deploy`), so they never overlap.
 
 ### Multi-Environment Strategy
 
 | Environment | Branch | Trigger | Infrastructure |
 |-------------|--------|---------|----------------|
 | Development | local | manual | Docker Compose |
-| Staging | dev | auto on push | AWS ECS (staging) |
 | Production | main | auto on push | AWS ECS (production) |
+
+---
+
+## Rollback
+
+### How It Works
+
+- The ECS deployment circuit breaker is on, with automatic rollback. If the new tasks keep failing to start or to pass their health checks, ECS returns the service to the previous task definition revision.
+- The previous tasks keep serving until the new ones are healthy.
+- Every release has its own revision, pinned to an image tagged with the commit SHA. A rollback therefore returns to the exact image that ran before.
+- Each release adds one image to ECR. The repository keeps the newest 5, including drill images, so older releases can't be restored from ECR.
+
+### Rollback Drill
+
+The drill deploys an image that fails its health check on purpose, then checks that ECS returns to the previous revision and image.
+
+To run it: **Actions → Rollback Drill → Run workflow**, on `main`. The times and result appear in the run summary.
+
+It refuses to start if:
+
+- the service is not stable
+- the circuit breaker or automatic rollback is off
+- 3 or more images in ECR are newer than the live one, because more pushes could expire the live image
+
+#### Measured Result
+
+Run [52671501624](https://github.com/Isuru-Darshana/agni-dev/actions/runs/52671501624), 30 December 2026:
+
+| Measurement | Result |
+|-------------|--------|
+| Failure detected | 18 min 26 s after the deployment started |
+| Rollback | 16 s |
+| Total run | 20 min 29 s |
+| Availability | 86 checks through CloudFront (`/` and `/ready`, every 30 seconds), all returned 200 |
+
+This covers health-check failures only. A release that passes `/health` but is broken in another way, such as returning wrong data, is not rolled back automatically.
+
+### Manual Rollback
+
+These commands need AWS credentials with access to the ECS service. Don't run them during a deploy or a drill.
+
+1. List the revisions and their images, newest first (Bash). Find the one with the commit SHA you want:
+
+   ```bash
+   for revision in $(aws ecs list-task-definitions --family-prefix agni-guard-backend --sort DESC --region ap-south-1 --query "taskDefinitionArns[]" --output text); do
+     echo "${revision##*/} $(aws ecs describe-task-definition --task-definition "$revision" --region ap-south-1 --query "taskDefinition.containerDefinitions[0].image" --output text)"
+   done
+   ```
+
+   Don't use a revision whose image tag starts with `drill-`, because that image is broken on purpose. Revision 1 uses `latest`, which is always the newest verified release, not an old one.
+
+2. Check that the image is still in ECR:
+
+   ```bash
+   aws ecr describe-images --repository-name agni-guard-backend --image-ids imageTag=<commit-sha> --region ap-south-1
+   ```
+
+3. Point the service at that revision and wait:
+
+   ```bash
+   aws ecs update-service --cluster agni-guard-cluster --service agni-guard-backend-production --task-definition agni-guard-backend:<revision> --region ap-south-1
+   aws ecs wait services-stable --cluster agni-guard-cluster --services agni-guard-backend-production --region ap-south-1
+   ```
+
+This rolls back the backend only, and the next push to `main` deploys the current code again. To undo a release for good, including the dashboard, revert its commit on `main`.
+
+### Trade-off: Terraform Changes to the Task Definition
+
+Terraform ignores which revision the service runs (`ignore_changes = [task_definition]`), because every deploy creates a new one. Each deploy copies the revision that is currently running and changes only the image.
+
+A Terraform change to CPU, memory or secrets therefore creates a revision that the service doesn't use. After `terraform apply`, point the service at that revision once with the command in step 3. Later deploys then keep the change.
 
 ---
 
@@ -196,20 +276,34 @@ Push to main → Build Docker Image
 
 | Service | Purpose | Configuration |
 |---------|---------|---------------|
-| ECS Fargate | Container orchestration | 1 vCPU, 2GB RAM |
-| ECR | Container registry | Lifecycle: keep last 5 images |
+| ECS Fargate | Container orchestration | 1 vCPU, 2GB RAM. New task definition revision for every deploy |
+| ECR | Container registry | One image per release, tagged with the commit SHA. Lifecycle: keep last 5 images |
 | ALB | Load balancer | HTTP:80 → Container:3000 |
 | S3 | Frontend hosting | Public static website (`agni-guard-dashboard-355258598373`) |
 | CloudFront | HTTPS and CDN | S3 by default, `/api/*` and `/ready` to the ALB without caching |
 | Secrets Manager | Credentials management | Injected at runtime |
 | CloudWatch | Logging | 30-day retention |
 
-### IAM Roles
+### IAM
+
+#### Roles
 
 | Role | Purpose |
 |------|---------|
 | AgniGuardECSExecutionRole | ECS task execution, ECR pull, Secrets access |
 | AgniGuardECSTaskRole | CloudWatch logs write access |
+
+#### Deploy User
+
+GitHub Actions uses the `github-deploy` IAM user, which is managed outside Terraform. Its policies allow:
+
+- pushing images to the `agni-guard-backend` ECR repository, and reading image details
+- registering task definition revisions, updating the ECS service, and reading ECS services, tasks and deployments
+- `iam:PassRole` for the two roles above only, and only to ECS tasks
+- syncing the dashboard to its S3 bucket
+- invalidating the CloudFront cache
+
+**Known limitation:** the user has a long-lived access key, stored as GitHub Actions secrets. Short-lived credentials through GitHub OIDC would remove the need for it.
 
 ### Networking
 
@@ -319,11 +413,19 @@ npm run test:coverage
 
 ### Results
 
+From the CI run on `main` at commit `76f579a`:
+
 ```
 File       | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
------------|---------|----------|---------|---------|------------------
-server.js  |   100   |  82.92   |   100   |   100   | (short-circuit ||)
+-----------|---------|----------|---------|---------|------------------------
+All files  |     100 |     95.2 |     100 |     100 |
+ server.js |     100 |     95.2 |     100 |     100 | 1,38,62,135,183,268,291
+
+Test Suites: 1 passed, 1 total
+Tests:       80 passed, 80 total
 ```
+
+Coverage is for `backend/server.js` only. The dashboard code has no automated tests.
 
 ### Test Stack
 
@@ -351,10 +453,6 @@ server.js  |   100   |  82.92   |   100   |   100   | (short-circuit ||)
 | Internal helpers | 4 | buildHeaderMap, initSheet, missing columns |
 | Column mapping | 3 | NodeData, AggregateData and Alerts each use their own columns |
 | **Total** | **80** | |
-
-### Coverage Strategy
-
-Branch coverage of 82.92% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
 
 ---
 
@@ -406,9 +504,11 @@ Region: ap-south-1
 | `iam` | Execution role + task role + inline policies + policy attachments |
 | `s3` | S3 bucket + website config + public access block + bucket policy |
 | `cloudfront` | CloudFront distribution for the dashboard and API |
-| `secrets` | Secrets Manager secret reference |
+| `secrets` | None. Looks up the existing secret |
 
-**Total AWS resources managed: 20**
+**Total AWS resources managed: 21** (ECR 2, ECS 5, ALB 4, IAM 5, S3 4, CloudFront 1)
+
+The `secrets` module only looks up the `agni-guard/production` secret, which is created by hand. The Terraform state also holds 8 `data` entries, which are lookups and not managed resources.
 
 ---
 
