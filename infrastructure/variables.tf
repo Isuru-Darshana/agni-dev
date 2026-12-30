@@ -52,12 +52,6 @@ variable "s3_bucket_name" {
   default     = "agni-guard-dashboard-355258598373"
 }
 
-variable "cloudfront_distribution_id" {
-  description = "CloudFront distribution ID"
-  type        = string
-  default     = "E2R7BW2FYKI94O"
-}
-
 variable "secret_name" {
   description = "Secrets Manager secret name"
   type        = string

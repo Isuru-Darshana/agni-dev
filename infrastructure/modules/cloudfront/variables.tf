@@ -6,10 +6,10 @@ variable "environment" {
   type = string
 }
 
-variable "s3_bucket_domain" {
+variable "s3_website_endpoint" {
   type = string
 }
 
-variable "distribution_id" {
+variable "alb_dns_name" {
   type = string
 }
