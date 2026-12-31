@@ -7,7 +7,7 @@ const AgniCharts = (() => {
 
     // One fixed colour per node, kept apart from the stage colours
     const NODE_COLOURS = ['#2F6FA3', '#16302B', '#8A3F78', '#6A55B0', '#7D5F14', '#33807C', '#A04A6A'];
-    const nodeColour = id => NODE_COLOURS[(id - 1) % NODE_COLOURS.length];
+    const nodeColour = node => NODE_COLOURS[node.colour % NODE_COLOURS.length];
 
     const MEASURES = {
         risk: { name: 'Fire risk', field: 'riskScore', format: v => String(Math.round(v)), min: 0, max: 100, zones: true },
@@ -46,14 +46,14 @@ const AgniCharts = (() => {
         const width = Math.max(260, box.clientWidth);
         const height = box.classList.contains('tall') ? 340 : 280;
         const lines = nodes.map(node => ({
-            node, points: rows.filter(row => row.nodeId === node.id && row.online && row.time >= start && row.time <= now)
+            node, points: rows.filter(row => row.key === node.key && row.online && row.time >= start && row.time <= now)
         }));
 
         // Nothing to redraw unless there is new data, a new size or a new minute
-        const version = [key, width, start - now, Math.floor(now / 60000), lines.map(l => [l.node.id, l.node.online, l.points.length, l.points.at(-1)?.time])].join('|');
+        const version = [key, width, start - now, Math.floor(now / 60000), lines.map(l => [l.node.key, l.node.online, l.points.length, l.points.at(-1)?.time])].join('|');
         if (box.dataset.version === version) return;
-        const isNew = box.dataset.view !== `${key}|${start - now}|${nodes.map(n => n.id)}`;
-        box.dataset.view = `${key}|${start - now}|${nodes.map(n => n.id)}`;
+        const isNew = box.dataset.view !== `${key}|${start - now}|${nodes.map(n => n.key)}`;
+        box.dataset.view = `${key}|${start - now}|${nodes.map(n => n.key)}`;
         box.dataset.version = version;
 
         const scale = scaleFor(measure, lines.flatMap(line => line.points.map(point => point[measure.field])));
@@ -88,9 +88,9 @@ const AgniCharts = (() => {
             });
             const last = points.at(-1);
             if (single && !node.online) gap(last ? x(last.time) : 0, width, 'No data');
-            if (path) plot.append(el('path', { class: 'line', d: path, stroke: single ? 'var(--ink)' : nodeColour(node.id) }));
+            if (path) plot.append(el('path', { class: 'line', d: path, stroke: single ? 'var(--ink)' : nodeColour(node) }));
             if (last) {
-                const colour = !node.online ? 'var(--offline)' : measure.zones ? `var(--${AgniStatus.stageOf(last).key})` : nodeColour(node.id);
+                const colour = !node.online ? 'var(--offline)' : measure.zones ? `var(--${AgniStatus.stageOf(last).key})` : nodeColour(node);
                 const at = { cx: x(last.time), cy: y(last[measure.field]) };
                 if (node.online) plot.append(el('circle', { ...at, class: 'ping', r: 7, fill: colour }));
                 plot.append(el('circle', { ...at, r: 6, fill: colour, stroke: 'var(--mist)', 'stroke-width': 2 }));
@@ -140,7 +140,7 @@ const AgniCharts = (() => {
             cursor.setAttribute('x1', at);
             cursor.setAttribute('x2', at);
             tip.replaceChildren(...[AgniStatus.formatTime(found[0].near.time, now),
-                ...found.map(({ node, near }) => `Node ${node.id}: ${measure.format(near[measure.field])}`)].map(text => {
+                ...found.map(({ node, near }) => `Node ${node.label}: ${measure.format(near[measure.field])}`)].map(text => {
                 const line = document.createElement('span');
                 line.textContent = text;
                 return line;
@@ -160,13 +160,13 @@ const AgniCharts = (() => {
     }
 
     function drawKey(box, nodes) {
-        const ids = nodes.map(node => node.id).join();
+        const ids = nodes.map(node => node.key + node.tag).join();
         if (box.dataset.ids === ids) return;
         box.dataset.ids = ids;
         box.replaceChildren(...nodes.map(node => {
             const item = document.createElement('span');
-            item.textContent = `Node ${node.id}`;
-            item.style.setProperty('--colour', nodeColour(node.id));
+            item.textContent = `Node ${node.label}`;
+            item.style.setProperty('--colour', nodeColour(node));
             return item;
         }));
     }
@@ -192,7 +192,7 @@ const AgniCharts = (() => {
         gauge.classList.toggle('faded', !node.online);
         gauge.lastChild.hidden = !reading;
         gauge.setAttribute('aria-label', reading
-            ? `Node ${node.id}: ${Math.round(reading.riskScore)} out of 100, ${node.stage.name}${node.online ? '' : ', last known'}` : `Node ${node.id}: no readings yet`);
+            ? `Node ${node.label}: ${Math.round(reading.riskScore)} out of 100, ${node.stage.name}${node.online ? '' : ', last known'}` : `Node ${node.label}: no readings yet`);
         [...gauge.querySelectorAll('i')].forEach((zone, i) => zone.classList.toggle('on', node.online && i === node.stage.level));
         if (reading) gauge.lastChild.style.left = `${Math.min(100, Math.max(0, reading.riskScore))}%`;
     }

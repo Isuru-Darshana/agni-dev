@@ -105,9 +105,10 @@ describe('Dashboard status rules', () => {
     expect(rows).toHaveLength(2);
   });
 
-  test('battery 255 is unknown, not 255%', () => {
+  test('battery 255 shows a dash, not a number', () => {
     const [node] = status.buildNodes(status.prepare([row(1, 5, 'NORMAL', { soc: 255 })]), NOW);
-    expect(status.describeEquipment(node, NOW)[0].value).toBe('Unknown');
+    expect(status.describeEquipment(node, NOW)[0].value).toBe('–');
+    expect(status.isLow(node.reading)).toBe(false);
   });
 
   test('events list stage changes and silences, newest first', () => {
@@ -121,9 +122,9 @@ describe('Dashboard status rules', () => {
     ]);
   });
 
-  test('missing battery and signal are unknown, not zero', () => {
+  test('missing battery and signal are never shown as zero', () => {
     const [node] = status.buildNodes(status.prepare([row(1, 5, 'NORMAL', { soc: null, rssi: 0 })]), NOW);
-    expect(status.describeEquipment(node, NOW).slice(0, 2).map(r => r.value)).toEqual(['Unknown', 'Unknown']);
+    expect(status.describeEquipment(node, NOW).slice(0, 2).map(r => r.value)).toEqual(['–', 'Unknown']);
   });
 
   test('times are shown in Sri Lanka time', () => {
@@ -210,5 +211,108 @@ describe('Dashboard status rules', () => {
     const lines = status.toCsv(status.prepare([row(1, 5, '=HYPERLINK("x")', { soc: null }), row(2, 5, 'NORMAL', { online: false })])).split('\r\n');
     expect(lines).toHaveLength(2);
     expect(lines[1]).toBe('2026-12-31 14:09:00,1,Normal,8,9,,24.6,78,0.96,,-49,15');
+  });
+
+  // ── Sites ───────────────────────────────────────────
+  const at = (siteId, ...args) => ({ ...row(...args), siteId });
+
+  test.each([['KN'], [null]])('a single site %p looks the same as rows without a site', siteId => {
+    const rows = [row(1, 200, 'ALERT', { riskScore: 30 }), row(1, 5), row(2, 60, 'CRITICAL', { riskScore: 80, soc: 20 })];
+    const page = list => {
+      const merged = status.merge([], status.prepare(list), 0);
+      const nodes = status.buildNodes(merged, NOW);
+      return {
+        site: status.describeSite(nodes, NOW), risk: status.describeSiteRisk(nodes), names: nodes.map(n => [n.id, n.label, n.colour]),
+        alerts: status.listAlerts(merged, nodes, NOW, 0).map(a => [a.title, a.detail, a.lasted]),
+        events: status.listEvents(merged, NOW).map(e => e.text), days: status.dailySummary(merged, NOW - status.DAY, NOW), csv: status.toCsv(merged)
+      };
+    };
+    expect(page(rows.map(r => ({ ...r, siteId })))).toEqual(page(rows));
+    expect(page(rows).names).toEqual([[1, '1', 0], [2, '2', 1]]);
+  });
+
+  test('the same node ID at two sites is two nodes', () => {
+    const nodes = nodesOf([at('KN', 1, 5), at('KN', 2, 5), at('AB', 1, 60, 'CRITICAL', { riskScore: 80 }), at('AB', 2, 5)]);
+    expect(nodes.map(n => [n.key, n.label, n.online])).toEqual([
+      ['AB 1', '1 (AB)', false], ['AB 2', '2 (AB)', true], ['KN 1', '1 (KN)', true], ['KN 2', '2 (KN)', true]
+    ]);
+    expect(new Set(nodes.map(n => n.colour)).size).toBe(4);
+    expect(status.describeSite(nodes, NOW).headline).toBe('Node 1 (AB) went silent during a possible fire');
+  });
+
+  test('a reading from one site does not end the 24 hour warning of another', () => {
+    const rows = [at('AB', 1, 60, 'CRITICAL', { riskScore: 80 }), at('AB', 2, 5), at('KN', 1, 5), at('KN', 2, 5)];
+    const merged = status.merge([], status.prepare(rows), 0);
+    const alerts = status.listAlerts(merged, status.buildNodes(merged, NOW), NOW, 0);
+    expect(alerts.map(a => [a.title, a.nodeKey, a.open])).toEqual([
+      ['Possible fire near Node 1 (AB)', 'AB 1', true], ['Node 1 (AB) went silent', 'AB 1', true]
+    ]);
+    expect(status.listEvents(merged, NOW).map(e => e.nodeKey)).toEqual(['AB 1']);
+  });
+
+  test('identical readings at two sites are not repeats of each other', () => {
+    const same = { seq: 1, timestamp: sheetTime(5) };
+    expect(status.merge([], status.prepare([{ ...at('KN', 1, 5), ...same }, { ...at('AB', 1, 5), ...same }]), 0)).toHaveLength(2);
+  });
+
+  test('every site is checked for missing nodes', () => {
+    const nodes = nodesOf([at('KN', 1, 5), at('KN', 2, 5), at('AB', 1, 5)]);
+    expect(status.describeSite(nodes, NOW).headline).toBe('Node 2 (AB) hasn’t reported yet');
+  });
+
+  test('when rows start to carry a site, the older rows belong to that site', () => {
+    const before = status.merge([], status.prepare([row(1, 200, 'CRITICAL'), row(1, 30), row(2, 20)]), 0);
+    // The page keeps old rows and gets some of them again with every refresh
+    let rows = status.merge(before, status.prepare([row(2, 20), at('KN', 1, 15)]), 0);
+    rows = status.merge(rows, status.prepare([row(2, 20), at('KN', 1, 15), at('KN', 1, 1)]), 0);
+    const nodes = status.buildNodes(rows, NOW);
+    expect(nodes.map(n => [n.key, n.label, n.online])).toEqual([['KN 1', '1', true], ['KN 2', '2', true]]);
+    expect(rows).toHaveLength(5);
+  });
+
+  test('rows without a site that keep coming are shown as UNKNOWN', () => {
+    const nodes = nodesOf([at('KN', 1, 20), at('KN', 2, 20), row(1, 5)]);
+    expect(nodes.map(n => n.label)).toEqual(['1 (KN)', '2 (KN)', '1 (UNKNOWN)']);
+  });
+
+  test('a stray row without a site stops mattering after seven days', () => {
+    const day = 24 * 60;
+    const nodes = nodesOf([at('KN', 1, 9 * day), row(1, 8 * day), at('KN', 1, 5), at('KN', 2, 5)]);
+    expect(nodes.map(n => n.label)).toEqual(['1', '2']);
+  });
+
+  test('the CSV names the site only when there are several', () => {
+    const csv = status.toCsv(status.prepare([at('KN', 1, 6), at('AB', 1, 5)])).split('\r\n');
+    expect(csv[0]).toMatch(/^Time \(Sri Lanka\),Site,Node,/);
+    expect(csv[1]).toMatch(/,KN,1,Normal,/);
+  });
+
+  // ── Wind ────────────────────────────────────────────
+  const windOf = rows => status.describeWind(nodesOf(rows)).map(w => [w.name, w.value]);
+
+  test('wind comes from the newest reading, and 0 is a value', () => {
+    expect(windOf([row(1, 9, 'NORMAL', { windMs: 9, windGustMs: 12 }), row(2, 5, 'NORMAL', { windMs: 0, windGustMs: 3.44 })]))
+      .toEqual([['Wind', '0.0 m/s'], ['Gust', '3.4 m/s']]);
+  });
+
+  test.each([
+    ['blank cells', [row(1, 5, 'NORMAL', { windMs: null, windGustMs: null })]],
+    ['rows without the columns', [row(1, 5)]],
+    ['a silent site', [row(1, 90, 'NORMAL', { windMs: 4, windGustMs: 5 })]],
+    ['no rows', []]
+  ])('%s show a dash for wind', (_, rows) => {
+    expect(windOf(rows)).toEqual([['Wind', '–'], ['Gust', '–']]);
+  });
+
+  test('each site has its own wind', () => {
+    expect(windOf([at('KN', 1, 5, 'NORMAL', { windMs: 1 }), at('AB', 1, 5, 'NORMAL', { windMs: 2 })]))
+      .toEqual([['Wind (AB)', '2.0 m/s'], ['Gust (AB)', '–'], ['Wind (KN)', '1.0 m/s'], ['Gust (KN)', '–']]);
+  });
+
+  test('wind does not change the risk or the stage', () => {
+    const calm = nodesOf([row(1, 5), row(2, 5)]);
+    const storm = nodesOf([row(1, 5, 'NORMAL', { windMs: 40, windGustMs: 60 }), row(2, 5)]);
+    expect(status.describeSite(storm, NOW)).toEqual(status.describeSite(calm, NOW));
+    expect(status.siteFigures(storm)).toEqual(status.siteFigures(calm));
   });
 });

@@ -24,7 +24,7 @@ const AgniDemo = (() => {
         rows.push({
             timestamp: new Date(time).toISOString(), nodeId, online, seq: seq[nodeId], pm25, pm10: Math.round(pm25 * 1.2),
             gasRatio, gasResistance: 100 * gasRatio, temp680: temp, humidity680: humidity, tempFused: temp, humidityFused: humidity,
-            tempRate, humidityRate, riskScore, stageName, soc, rssi: -50 - nodeId * 6,
+            tempRate, humidityRate, riskScore, stageName, soc, rssi: -50 - nodeId * 6, windMs: 1.8, windGustMs: 3.6,
             interval: { RAIN: 60, CRITICAL: 5, ELEVATED: 7, ALERT: 10, NORMAL: 15 }[stageName]
         });
     }

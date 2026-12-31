@@ -7,7 +7,7 @@ const AgniStatus = (() => {
     const LOW_BATTERY = 30;
 
     const SETTINGS = {
-        // Nodes that should be reporting. A missing one is shown, never hidden.
+        // Nodes that should be reporting at each site. A missing one is shown, never hidden.
         EXPECTED_NODES: [1, 2],
         // Highest real node ID. Bench tests use node 99, which is ignored.
         MAX_NODE_ID: 7,
@@ -61,46 +61,74 @@ const AgniStatus = (() => {
         const offline = new Map();
         return rows.filter(row => {
             if (!row.online) {
-                const first = !offline.get(row.nodeId);
-                offline.set(row.nodeId, true);
+                const first = !offline.get(row.key);
+                offline.set(row.key, true);
                 return first;
             }
-            const previous = last.get(row.nodeId);
+            const previous = last.get(row.key);
             const isNew = !previous || READING_FIELDS.some(field => row[field] !== previous[field]);
-            last.set(row.nodeId, row);
-            if (isNew) offline.set(row.nodeId, false);
+            last.set(row.key, row);
+            if (isNew) offline.set(row.key, false);
             return isNew;
+        });
+    }
+
+    // Adds to each row, oldest first, what tells its node apart: site, key (site and node ID) and label.
+    // The Site ID column was added while the first site was running. If all rows without a site come before the
+    // first row of the only named site, they are that site's own older rows. The backend does the same.
+    // The label names the site only when there are several, so one site reads as plain "Node 1".
+    const UNKNOWN_SITE = 'UNKNOWN';
+
+    function assignSites(rows) {
+        const named = new Set(rows.map(row => row.siteId).filter(Boolean));
+        const unnamed = rows.filter(row => !row.siteId);
+        const isOlder = named.size === 1 && rows.findIndex(row => row.siteId) === unnamed.length;
+        const siteOf = row => row.siteId || (isOlder ? [...named][0] : UNKNOWN_SITE);
+        // A stray row without a site stops counting as a second site after a week
+        const isRecent = row => rows[rows.length - 1].time - row.time <= 7 * DAY;
+        const sites = new Set([...named, ...unnamed.filter(row => !named.size || isRecent(row)).map(siteOf)]);
+        return rows.map(row => {
+            const site = siteOf(row);
+            const tag = sites.size === 1 && sites.has(site) ? '' : ` (${site})`;
+            return { ...row, site, tag, key: `${site} ${row.nodeId}`, label: `${row.nodeId}${tag}` };
         });
     }
 
     // Adds a time to each row, drops unusable rows and sorts oldest first
     function prepare(rows) {
-        return rows
+        return assignSites(rows
             .map(row => ({ ...row, time: parseTime(row.timestamp) }))
             .filter(row => row.nodeId >= 1 && row.nodeId <= SETTINGS.MAX_NODE_ID && !Number.isNaN(row.time))
-            .sort((a, b) => a.time - b.time);
+            .sort((a, b) => a.time - b.time));
     }
 
     // Adds fresh rows to the kept ones and forgets rows older than start,
     // except for each node's last reading, which says when it was last seen
     function merge(kept, fresh, start) {
-        const unique = new Map([...kept, ...fresh].map(row => [`${row.nodeId} ${row.time} ${row.online}`, row]));
-        const rows = dropRepeats([...unique.values()].sort((a, b) => a.time - b.time));
+        const unique = new Map([...kept, ...fresh].map(row => [`${row.siteId || ''} ${row.nodeId} ${row.time} ${row.online}`, row]));
+        const rows = dropRepeats(assignSites([...unique.values()].sort((a, b) => a.time - b.time)));
         const last = new Map();
-        rows.filter(row => row.online).forEach(row => last.set(row.nodeId, row));
-        return rows.filter(row => row.time >= start || last.get(row.nodeId) === row);
+        rows.filter(row => row.online).forEach(row => last.set(row.key, row));
+        return rows.filter(row => row.time >= start || last.get(row.key) === row);
     }
 
     function buildNodes(rows, now) {
-        const ids = new Set(SETTINGS.EXPECTED_NODES);
-        rows.filter(row => now - row.time <= 7 * DAY).forEach(row => ids.add(row.nodeId));
-        return [...ids].sort((a, b) => a - b).map(id => {
-            const own = rows.filter(row => row.nodeId === id);
+        const tags = new Map(rows.map(row => [row.site, row.tag]));
+        const named = [...tags.keys()].filter(site => site !== UNKNOWN_SITE);
+        const found = new Map();
+        const add = (site, id) => found.set(`${site} ${id}`, { site, id });
+        (named.length ? named : [UNKNOWN_SITE]).forEach(site => SETTINGS.EXPECTED_NODES.forEach(id => add(site, id)));
+        rows.filter(row => now - row.time <= 7 * DAY).forEach(row => add(row.site, row.nodeId));
+        const sorted = [...found].sort(([, a], [, b]) => a.site.localeCompare(b.site) || a.id - b.id);
+        return sorted.map(([key, { site, id }], i) => {
+            const own = rows.filter(row => row.key === key);
+            const tag = tags.get(site) || '';
             // Rows written while a node is offline hold zeros or old values, so they are not readings
             const reading = own.filter(row => row.online).pop() || null;
             const newest = own[own.length - 1];
             const online = Boolean(reading) && newest.online && now - reading.time <= offlineAfter(reading);
-            return { id, reading, online, stage: reading ? stageOf(reading) : null };
+            // Charts give each node its own colour, by node ID while there is one site
+            return { key, id, site, tag, label: `${id}${tag}`, colour: tag ? i : id - 1, reading, online, stage: reading ? stageOf(reading) : null };
         });
     }
 
@@ -133,15 +161,17 @@ const AgniStatus = (() => {
         return `${Math.floor(minutes / 1440)} days`;
     }
 
+    const NO_VALUE = '–';
+
     // null, or 255 from an older backend, means the node could not read its battery gauge
     const hasCharge = row => Number.isFinite(row.soc) && row.soc >= 0 && row.soc <= 100;
     const isLow = row => hasCharge(row) && row.soc <= LOW_BATTERY;
-    const formatCharge = row => hasCharge(row) ? `${Math.round(row.soc)}%` : 'Unknown';
+    const formatCharge = row => hasCharge(row) ? `${Math.round(row.soc)}%` : NO_VALUE;
 
     function nameNodes(nodes) {
-        const ids = nodes.map(node => node.id);
-        if (ids.length === 1) return `Node ${ids[0]}`;
-        return `Nodes ${ids.slice(0, -1).join(', ')} and ${ids[ids.length - 1]}`;
+        const labels = nodes.map(node => node.label);
+        if (labels.length === 1) return `Node ${labels[0]}`;
+        return `Nodes ${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
     }
 
     // The one sentence the page leads with. Rules:
@@ -159,7 +189,7 @@ const AgniStatus = (() => {
             const node = lostInFire.reduce((a, b) => (b.stage.level > a.stage.level ? b : a));
             return {
                 theme: 'fire', focus: node.id, urgent: true,
-                headline: `Node ${node.id} went silent during a possible fire`,
+                headline: `Node ${node.label} went silent during a possible fire`,
                 detail: `Its last reading, at ${formatTime(node.reading.time, now)}, was ${node.stage.name}. The fire may have reached it. Send someone to check now, and keep a clear way out.`
             };
         }
@@ -189,7 +219,7 @@ const AgniStatus = (() => {
             return {
                 theme: 'lost', focus: last.id, urgent: true,
                 headline: 'We’ve lost contact with the site',
-                detail: `The last reading came from Node ${last.id} at ${formatTime(last.reading.time, now)}, ${formatAge(now - last.reading.time)} ago, and was ${last.stage.name}. Check that the central node has power and Wi-Fi, and visit the site if you can.`
+                detail: `The last reading came from Node ${last.label} at ${formatTime(last.reading.time, now)}, ${formatAge(now - last.reading.time)} ago, and was ${last.stage.name}. Check that the central node has power and Wi-Fi, and visit the site if you can.`
             };
         }
         if (silent.length) {
@@ -201,7 +231,7 @@ const AgniStatus = (() => {
                 detail: `${nameNodes(online)} ${online.length > 1 ? 'are' : 'is'} still reporting and shows no sign of fire, but part of the site is not being watched.`.replace('are still reporting and shows', 'are still reporting and show')
             };
         }
-        const who = nodes.length === 1 ? `Node ${nodes[0].id} has` : nodes.length === 2 ? 'Both nodes have' : `All ${nodes.length} nodes have`;
+        const who = nodes.length === 1 ? `Node ${nodes[0].label} has` : nodes.length === 2 ? 'Both nodes have' : `All ${nodes.length} nodes have`;
         const raining = online.some(node => node.stage === STAGES.RAIN);
         return {
             theme: 'quiet', focus: nodes[0].id, urgent: false,
@@ -214,24 +244,24 @@ const AgniStatus = (() => {
     function listEvents(rows, now) {
         const events = [];
         const since = now - DAY;
-        for (const id of new Set(rows.map(row => row.nodeId))) {
-            const readings = rows.filter(row => row.nodeId === id && row.online);
+        for (const [nodeKey, label] of new Map(rows.map(row => [row.key, row.label]))) {
+            const readings = rows.filter(row => row.key === nodeKey && row.online);
             readings.forEach((row, i) => {
                 const previous = readings[i - 1];
                 const stage = stageOf(row);
                 const wasSilent = previous && row.time - previous.time > offlineAfter(previous);
                 if (wasSilent) {
-                    events.push({ nodeId: id, time: previous.time, text: `Last reading from Node ${id} before it went silent.` });
-                    events.push({ nodeId: id, time: row.time, text: `Node ${id} is reporting again, at ${stage.name}.` });
+                    events.push({ nodeKey, time: previous.time, text: `Last reading from Node ${label} before it went silent.` });
+                    events.push({ nodeKey, time: row.time, text: `Node ${label} is reporting again, at ${stage.name}.` });
                 } else if (previous && stage !== stageOf(previous)) {
                     const before = stageOf(previous);
                     const verb = stage.level > before.level ? 'went up to' : stage.level < before.level ? 'came down to' : 'changed to';
-                    events.push({ nodeId: id, time: row.time, text: `Node ${id} ${verb} ${stage.name}.` });
+                    events.push({ nodeKey, time: row.time, text: `Node ${label} ${verb} ${stage.name}.` });
                 }
             });
             const last = readings[readings.length - 1];
             if (last && now - last.time > offlineAfter(last)) {
-                events.push({ nodeId: id, time: last.time, text: `Last reading from Node ${id}, at ${stageOf(last).name}. Silent since then.` });
+                events.push({ nodeKey, time: last.time, text: `Last reading from Node ${label}, at ${stageOf(last).name}. Silent since then.` });
             }
         }
         // Reversed first so that events at the same time also come out newest first
@@ -270,12 +300,12 @@ const AgniStatus = (() => {
     function describeSiteRisk(nodes) {
         const online = nodes.filter(node => node.online);
         const lost = sortByRisk(nodes)[0];
-        if (lost && !lost.online && lost.reading && lost.stage.level >= 2) return `Node ${lost.id} went silent at ${lost.stage.name}. That is the last known risk there.`;
+        if (lost && !lost.online && lost.reading && lost.stage.level >= 2) return `Node ${lost.label} went silent at ${lost.stage.name}. That is the last known risk there.`;
         if (!online.length) return 'No node is reporting, so these are the last known scores.';
         const top = online.reduce((a, b) =>
             b.stage.level > a.stage.level || (b.stage.level === a.stage.level && b.reading.riskScore > a.reading.riskScore) ? b : a);
         if (top.stage.level > 0) {
-            return `The site is at ${top.stage.name} because of Node ${top.id}${online.length > 1 ? ', its highest node' : ''}.`;
+            return `The site is at ${top.stage.name} because of Node ${top.label}${online.length > 1 ? ', its highest node' : ''}.`;
         }
         return online.length === nodes.length ? 'Every node is in the lowest zone.'
             : `${nameNodes(online)} ${online.length > 1 ? 'are' : 'is'} in the lowest zone. Faded bars show the last known score of silent nodes.`;
@@ -302,16 +332,26 @@ const AgniStatus = (() => {
         });
     }
 
+    // Wind at each site, from its newest reading. It is context only and never part of the risk score.
+    function describeWind(nodes) {
+        const format = speed => Number.isFinite(speed) ? `${speed.toFixed(1)} m/s` : NO_VALUE;
+        return [...new Map(nodes.map(node => [node.site, node.tag]))].flatMap(([site, tag]) => {
+            const readings = nodes.filter(node => node.site === site && node.online).map(node => node.reading);
+            const newest = readings.reduce((a, b) => (b.time > a.time ? b : a), readings[0]) || {};
+            return [{ name: `Wind${tag}`, value: format(newest.windMs) }, { name: `Gust${tag}`, value: format(newest.windGustMs) }];
+        });
+    }
+
     // ── Alerts ────────────────────────────────────────
     // One entry per event, however many readings it covers
     function listAlerts(rows, nodes, now, start) {
         const alerts = [];
         for (const node of nodes) {
-            const readings = rows.filter(row => row.nodeId === node.id && row.online);
+            const readings = rows.filter(row => row.key === node.key && row.online);
             const last = readings[readings.length - 1];
             let fire = null;
             let battery = null;
-            const add = (event, end, note = '') => alerts.push({ ...event, end, note, nodeId: node.id });
+            const add = (event, end, note = '') => alerts.push({ ...event, end, note, nodeKey: node.key, label: node.label });
 
             readings.forEach((row, i) => {
                 const previous = readings[i - 1];
@@ -353,7 +393,7 @@ const AgniStatus = (() => {
             .filter(alert => alert.end === null || alert.end >= start)
             .map(alert => {
                 const open = alert.end === null;
-                const name = `Node ${alert.nodeId}`;
+                const name = `Node ${alert.label}`;
                 const text = {
                     fire: () => [`${titles[alert.stage.level]} ${name}`, alert.stage.key, alert.stage.level + 1,
                         `Reached ${alert.stage.name}. Highest risk ${Math.round(alert.risk)}, highest smoke ${Math.round(alert.smoke)} µg/m³. ${alert.note}`.trim()],
@@ -363,7 +403,7 @@ const AgniStatus = (() => {
                     battery: () => [`${name} battery ${open ? 'is' : 'was'} low`, 'alert', 0, `Lowest charge ${Math.round(alert.lowest)}%.`]
                 }[alert.type]();
                 return {
-                    type: alert.type, nodeId: alert.nodeId, open, time: alert.time, title: text[0], key: text[1], weight: text[2], detail: text[3],
+                    type: alert.type, nodeKey: alert.nodeKey, open, time: alert.time, title: text[0], key: text[1], weight: text[2], detail: text[3],
                     lasted: alert.time === null ? '' : open ? `${formatDuration(now - alert.time)} so far` : `Lasted ${formatDuration(alert.end - alert.time)}`
                 };
             })
@@ -378,19 +418,20 @@ const AgniStatus = (() => {
 
     function dailySummary(rows, start, now) {
         const readings = rows.filter(row => row.online);
-        const ids = [...new Set(readings.map(row => row.nodeId))].sort((a, b) => a - b);
-        const silences = ids.flatMap(id => {
-            const own = readings.filter(row => row.nodeId === id);
-            return own.map((row, i) => ({ id, from: row.time, to: own[i + 1] ? own[i + 1].time : now, limit: offlineAfter(row) }))
+        const nodes = [...new Map(readings.map(row => [row.key, row])).values()]
+            .sort((a, b) => a.site.localeCompare(b.site) || a.nodeId - b.nodeId);
+        const silences = nodes.flatMap(({ key }) => {
+            const own = readings.filter(row => row.key === key);
+            return own.map((row, i) => ({ key, from: row.time, to: own[i + 1] ? own[i + 1].time : now, limit: offlineAfter(row) }))
                 .filter(gap => gap.to - gap.from > gap.limit);
         });
         const days = [];
         for (let day = startOfDay(now); day + DAY > start; day -= DAY) {
             const own = readings.filter(row => row.time >= day && row.time < day + DAY && row.time >= start);
             const silent = silences
-                .map(gap => ({ id: gap.id, ms: Math.min(gap.to, day + DAY) - Math.max(gap.from, day, start) }))
+                .map(gap => ({ key: gap.key, ms: Math.min(gap.to, day + DAY) - Math.max(gap.from, day, start) }))
                 .filter(gap => gap.ms >= MINUTE);
-            const perNode = ids.map(id => [id, silent.filter(gap => gap.id === id).reduce((sum, gap) => sum + gap.ms, 0)]).filter(([, ms]) => ms);
+            const perNode = nodes.map(({ key, label }) => [label, silent.filter(gap => gap.key === key).reduce((sum, gap) => sum + gap.ms, 0)]).filter(([, ms]) => ms);
             const temps = own.map(row => row.tempFused);
             days.push({
                 day,
@@ -398,7 +439,7 @@ const AgniStatus = (() => {
                 risk: own.length ? Math.round(Math.max(...own.map(row => row.riskScore))) : null,
                 smoke: own.length ? Math.round(Math.max(...own.map(row => row.pm25))) : null,
                 temperature: own.length ? [Math.round(Math.min(...temps)), Math.round(Math.max(...temps))] : null,
-                silent: perNode.map(([id, ms]) => `Node ${id} for ${formatDuration(ms)}`).join(', ') || (own.length ? 'No' : 'No readings')
+                silent: perNode.map(([label, ms]) => `Node ${label} for ${formatDuration(ms)}`).join(', ') || (own.length ? 'No' : 'No readings')
             });
         }
         return days;
@@ -407,6 +448,7 @@ const AgniStatus = (() => {
     function toCsv(rows) {
         const columns = [
             ['Time (Sri Lanka)', row => new Date(row.time).toLocaleString('sv-SE', { timeZone: SETTINGS.TIME_ZONE })],
+            ...(rows.some(row => row.tag) ? [['Site', row => row.site]] : []),
             ['Node', row => row.nodeId], ['Stage', row => stageOf(row).name], ['Fire risk', row => row.riskScore],
             ['PM2.5 (ug/m3)', row => row.pm25], ['PM10 (ug/m3)', row => row.pm10],
             ['Temperature (C)', row => row.tempFused], ['Humidity (%)', row => row.humidityFused],
@@ -418,7 +460,7 @@ const AgniStatus = (() => {
     }
 
     return {
-        SETTINGS, STAGES, MINUTE, DAY, prepare, merge, stageOf, offlineAfter, buildNodes, describeSite, describeSiteRisk, sortByRisk, siteFigures,
+        SETTINGS, STAGES, MINUTE, DAY, prepare, merge, stageOf, offlineAfter, buildNodes, describeSite, describeSiteRisk, sortByRisk, siteFigures, describeWind,
         listEvents, listAlerts, dailySummary, startOfDay, describeReadings, describeEquipment, toCsv, formatCharge, isLow, formatTime, formatAge, formatDuration
     };
 })();
