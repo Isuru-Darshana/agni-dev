@@ -16,10 +16,13 @@ app.use(express.json());
 let sheetsReady = false;
 let doc = null;
 
-// Tab positions in the spreadsheet
+// Tab positions in the spreadsheet. AggregateData, at 2, is not read: the summary is worked out from NodeData
 const NODE_DATA = 1;
-const AGGREGATE_DATA = 2;
 const ALERTS = 3;
+
+// Bench tests write their rows with this Site ID. Rows without a Site ID belong to the unknown site.
+const TEST_SITE = 'TEST';
+const UNKNOWN_SITE = 'UNKNOWN';
 
 // Shown to visitors instead of the real error, which can name the Google project. The log has the details.
 const READ_ERROR = 'Could not read the sensor data';
@@ -95,7 +98,7 @@ async function initSheet() {
     });
     doc = new GoogleSpreadsheet(SHEET_ID, jwt);
     await doc.loadInfo();
-    for (const index of [NODE_DATA, AGGREGATE_DATA, ALERTS]) {
+    for (const index of [NODE_DATA, ALERTS]) {
       headerMaps.set(index, await buildHeaderMap(doc.sheetsByIndex[index]));
     }
     sheetsReady = true;
@@ -143,6 +146,17 @@ function getVal(row, name) {
   return row[name] ?? '';
 }
 
+// ── Helper: Site ID of a row, or null ─────────────────
+function getSiteId(row) {
+  return String(getVal(row, 'Site ID')).trim().toUpperCase() || null;
+}
+
+// ── Helper: Read a tab without the bench test rows ────
+async function readSiteRows(index, includeTest = false) {
+  const rows = await readRows(index);
+  return includeTest ? rows : rows.filter(row => getSiteId(row) !== TEST_SITE);
+}
+
 // ── Helper: Check if row has valid data ───────────────
 function isValidRow(row) {
   const nodeId = parseInt(getVal(row, 'Node ID'));
@@ -154,6 +168,12 @@ function isValidRow(row) {
 function parseCharge(value) {
   const charge = parseFloat(value);
   return charge >= 0 && charge <= 100 ? charge : null;
+}
+
+// ── Helper: Parse a number where 0 is a real value ────
+function parseOptional(value) {
+  const number = parseFloat(value);
+  return Number.isFinite(number) ? number : null;
 }
 
 // ── Helper: Parse NodeData Row ────────────────────────
@@ -184,7 +204,10 @@ function parseNodeRow(row) {
     soc:           parseCharge(getVal(row, 'SOC (%)')),
     rssi:          parseInt(getVal(row, 'RSSI (dBm)'))             || 0,
     interval:      parseFloat(getVal(row, 'Interval (min)'))       || 0,
-    seq:           parseInt(getVal(row, 'Seq'))                    || 0
+    seq:           parseInt(getVal(row, 'Seq'))                    || 0,
+    windMs:        parseOptional(getVal(row, 'Wind (m/s)')),
+    windGustMs:    parseOptional(getVal(row, 'Wind Gust (m/s)')),
+    siteId:        getSiteId(row)
   };
 }
 
@@ -231,39 +254,121 @@ function parseSince(req, res, next) {
   next();
 }
 
+// ── Helper: Tell nodes apart by site and node ID ──────
+// Returns a map of row → key. The Site ID column was added while the first site was running. If all rows
+// without a site come before the first row of the only named site, they are that site's own older rows.
+function keyRows(rows) {
+  const sites = rows.map(getSiteId);
+  const named = [...new Set(sites.filter(site => site && site !== TEST_SITE))];
+  const isOlder = named.length === 1 && sites.lastIndexOf(null) < sites.indexOf(named[0]);
+  const unnamed = isOlder ? named[0] : UNKNOWN_SITE;
+  return new Map(rows.map((row, i) => [row, `${sites.at(i) || unnamed} ${parseInt(getVal(row, 'Node ID'))}`]));
+}
+
 // ── Helper: Drop rows that add nothing new ────────────
 // The central node uploads a node's last reading again and again until a new one arrives.
 // Keeps the first copy of each reading and the first row of each offline period.
 const READING_COLUMNS = ['Seq', 'PM2.5 (µg/m³)', 'PM10 (µg/m³)', 'Gas R (Ω)', 'T680 (°C)', 'H680 (%)', 'RSSI (dBm)'];
 
-function dropRepeats(rows) {
+function dropRepeats(rows, keys) {
   const lastReading = new Map();
   const lastOnline = new Map();
   return rows.filter(row => {
-    const nodeId = parseInt(getVal(row, 'Node ID'));
+    const key = keys.get(row);
     const online = getVal(row, 'Online') === 'Online';
-    const wasOnline = lastOnline.get(nodeId);
-    lastOnline.set(nodeId, online);
+    const wasOnline = lastOnline.get(key);
+    lastOnline.set(key, online);
     if (!online) return wasOnline !== false;
 
     const reading = JSON.stringify(READING_COLUMNS.map(name => getVal(row, name)));
-    const isNew = reading !== lastReading.get(nodeId);
-    lastReading.set(nodeId, reading);
+    const isNew = reading !== lastReading.get(key);
+    lastReading.set(key, reading);
     // After an offline period the same reading is still old news
-    if (!isNew) lastOnline.set(nodeId, wasOnline);
+    if (!isNew) lastOnline.set(key, wasOnline);
     return isNew;
   });
 }
 
 // ── Helper: Last reading and last row of each node ────
-function latestRows(rows) {
+function latestRows(rows, keys) {
   const latest = new Map();
   rows.forEach(row => {
-    const nodeId = parseInt(getVal(row, 'Node ID'));
-    latest.set(`${nodeId} any`, row);
-    if (getVal(row, 'Online') === 'Online') latest.set(`${nodeId} online`, row);
+    const key = keys.get(row);
+    latest.set(`${key} any`, row);
+    if (getVal(row, 'Online') === 'Online') latest.set(`${key} online`, row);
   });
   return new Set(latest.values());
+}
+
+// ── Helper: Site summary from the latest row of each node
+const MINUTE = 60 * 1000;
+const WEEK = 7 * 24 * 60 * MINUTE;
+const MAX_NODE_ID = 7; // Before Site IDs, bench tests used node 99
+const STAGE_LEVELS = new Map([['RAIN', 0], ['NORMAL', 0], ['ALERT', 1], ['ELEVATED', 2], ['CRITICAL', 3]]);
+
+// The node's own stage wins. The score is only used when the stage is not one we know.
+function stageOf({ stageName, riskScore }) {
+  if (STAGE_LEVELS.has(stageName)) return stageName;
+  return riskScore >= 75 ? 'CRITICAL' : riskScore >= 50 ? 'ELEVATED' : riskScore >= 25 ? 'ALERT' : 'NORMAL';
+}
+
+// Returns null when there are no usable rows. A node counts if it has a row within
+// a week of the newest one, so nodes that were removed do not stay offline forever.
+function summarise(allRows, isInRange) {
+  const timeOf = row => parseTimestamp(getVal(row, 'Timestamp'));
+  const rows = allRows.filter(row => isValidRow(row) && !Number.isNaN(timeOf(row))
+    && (parseInt(getVal(row, 'Node ID')) <= MAX_NODE_ID || getSiteId(row) === TEST_SITE));
+  const keys = keyRows(rows);
+  const seen = rows.filter(isInRange).map(row => ({ key: keys.get(row), time: timeOf(row) }));
+  const newest = seen.reduce((max, { time }) => Math.max(max, time), 0);
+  const nodes = new Map(seen.filter(({ time }) => newest - time <= WEEK).map(({ key }) => [key, { online: false, reading: null }]));
+  if (!nodes.size) return null;
+
+  dropRepeats(rows, keys).forEach(row => {
+    const node = nodes.get(keys.get(row));
+    if (!node) return;
+    node.online = getVal(row, 'Online') === 'Online';
+    // Rows written while a node is offline hold zeros or old values, so they are not readings
+    if (node.online) node.reading = { ...parseNodeRow(row), time: timeOf(row) };
+  });
+
+  // Same limits as the central node: 35 minutes, or 125 in rain
+  const isOnline = ({ online, reading }) =>
+    online && Date.now() - reading.time <= (reading.stageName === 'RAIN' ? 125 : 35) * MINUTE;
+  const all = [...nodes.values()];
+  const online = all.filter(isOnline);
+  const stale = online.length === 0;
+  const readingsOf = list => list.filter(node => node.reading).map(({ reading }) => ({ ...reading, stage: stageOf(reading) }));
+  const known = readingsOf(all);
+  // With every node silent, these are the last known readings
+  const readings = stale ? known : readingsOf(online);
+
+  const average = get => readings.length
+    ? Math.round(readings.reduce((sum, reading) => sum + get(reading), 0) / readings.length * 1000) / 1000 : null;
+  const count = stage => readings.filter(reading => reading.stage === stage).length;
+  const latest = known.reduce((a, b) => (a && a.time >= b.time ? a : b), null);
+  const level = reading => STAGE_LEVELS.get(reading.stage);
+  const top = readings.reduce((a, b) =>
+    (a && (level(a) - level(b) || a.riskScore - b.riskScore) >= 0 ? a : b), null);
+  return {
+    timestamp:     latest && latest.timestamp,
+    stale,
+    totalNodes:    all.length,
+    online:        online.length,
+    offline:       all.length - online.length,
+    tempAvg:       average(reading => reading.tempFused),
+    humidityAvg:   average(reading => reading.humidityFused),
+    pm25Avg:       average(reading => reading.pm25),
+    gasRatioAvg:   average(reading => reading.gasRatio),
+    riskAvg:       average(reading => reading.riskScore),
+    riskMax:       readings.length ? Math.max(...readings.map(reading => reading.riskScore)) : null,
+    fireStage:     top && level(top),
+    stageName:     top ? top.stage : 'UNKNOWN',
+    normalCount:   count('NORMAL'),
+    alertCount:    count('ALERT'),
+    elevatedCount: count('ELEVATED'),
+    criticalCount: count('CRITICAL')
+  };
 }
 
 // ── REST API Endpoints ────────────────────────────────
@@ -274,6 +379,12 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+// Bench test rows are left out everywhere, unless a request asks for them with ?includeTest=1
+app.use('/api', (req, res, next) => {
+  req.includeTest = req.query.includeTest === '1';
+  next();
+});
+
 // With ?view=dashboard, repeated uploads are left out, and each node's last reading is always
 // included, even when it is older than since, so the page can say when a node was last seen
 app.get('/api/sensor-data', parseSince, async (req, res) => {
@@ -281,13 +392,15 @@ app.get('/api/sensor-data', parseSince, async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const rows = await readRows(NODE_DATA);
+    const rows = await readSiteRows(NODE_DATA, req.includeTest);
     console.log(`Fetched ${rows.length} rows from NodeData`);
     const validRows = rows.filter(row => isValidRow(row) && req.isInRange(row));
     console.log(`Valid rows: ${validRows.length}`);
     if (req.query.view === 'dashboard') {
-      const distinct = dropRepeats(rows.filter(isValidRow));
-      const latest = latestRows(distinct);
+      const usable = rows.filter(isValidRow);
+      const keys = keyRows(usable);
+      const distinct = dropRepeats(usable, keys);
+      const latest = latestRows(distinct, keys);
       return res.json(distinct.filter(row => latest.has(row) || req.isInRange(row)).map(parseNodeRow));
     }
     res.json(validRows.map(parseNodeRow));
@@ -302,7 +415,7 @@ app.get('/api/sensor-data/latest', async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const rows = await readRows(NODE_DATA);
+    const rows = await readSiteRows(NODE_DATA, req.includeTest);
 
     let lastValidRow = null;
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -328,35 +441,11 @@ app.get('/api/aggregate', parseSince, async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const rows = await readRows(AGGREGATE_DATA);
-    const latestRow = rows.filter(req.isInRange).pop();
-    if (!latestRow) {
+    const summary = summarise(await readSiteRows(NODE_DATA, req.includeTest), req.isInRange);
+    if (!summary) {
       return res.status(404).json({ error: 'No valid data found' });
     }
-    // When uploads stop, the last row stays in the sheet, so its nodes are no longer online.
-    // Same limits as the central node: 35 minutes, or 125 in rain
-    const limitMinutes = getVal(latestRow, 'Stage Name') === 'RAIN' ? 125 : 35;
-    const stale = !(Date.now() - parseTimestamp(getVal(latestRow, 'Timestamp')) <= limitMinutes * 60000);
-    const totalNodes = parseInt(getVal(latestRow, 'Total Nodes'))   || 0;
-    res.json({
-      timestamp:     getVal(latestRow, 'Timestamp'),
-      stale,
-      totalNodes,
-      online:        stale ? 0 : parseInt(getVal(latestRow, 'Online')) || 0,
-      offline:       stale ? totalNodes : parseInt(getVal(latestRow, 'Offline')) || 0,
-      tempAvg:       parseFloat(getVal(latestRow, 'Temp Avg'))      || 0,
-      humidityAvg:   parseFloat(getVal(latestRow, 'Humidity Avg'))  || 0,
-      pm25Avg:       parseFloat(getVal(latestRow, 'PM2.5 Avg'))     || 0,
-      gasRatioAvg:   parseFloat(getVal(latestRow, 'Gas Ratio Avg')) || 0,
-      riskAvg:       parseFloat(getVal(latestRow, 'Risk Avg'))      || 0,
-      riskMax:       parseFloat(getVal(latestRow, 'Risk Max'))      || 0,
-      fireStage:     parseInt(getVal(latestRow, 'Fire Stage'))      || 0,
-      stageName:     getVal(latestRow, 'Stage Name')               || 'NORMAL',
-      normalCount:   parseInt(getVal(latestRow, 'Normal Count'))    || 0,
-      alertCount:    parseInt(getVal(latestRow, 'Alert Count'))     || 0,
-      elevatedCount: parseInt(getVal(latestRow, 'Elevated Count'))  || 0,
-      criticalCount: parseInt(getVal(latestRow, 'Critical Count'))  || 0
-    });
+    res.json(summary);
   } catch (error) {
     console.error('Error fetching aggregate:', error);
     res.status(500).json({ error: READ_ERROR });
@@ -368,13 +457,14 @@ app.get('/api/alerts', parseSince, async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const rows = await readRows(ALERTS);
+    const rows = await readSiteRows(ALERTS, req.includeTest);
     res.json(rows.filter(req.isInRange).map(row => ({
       timestamp: getVal(row, 'Timestamp'),
       nodeId:    parseInt(getVal(row, 'Node ID')) || 0,
       alertType: getVal(row, 'Alert Type')        || '',
       message:   getVal(row, 'Details')           || '',
-      resolved:  getVal(row, 'Resolved')          === 'Yes'
+      resolved:  getVal(row, 'Resolved')          === 'Yes',
+      siteId:    getSiteId(row)
     })));
   } catch (error) {
     console.error('Error fetching alerts:', error);
@@ -406,8 +496,7 @@ if (process.env.NODE_ENV !== 'test') {
     // Reading the sheet with nobody connected would only use up the Google quota
     if (!sheetsReady || wss.clients.size === 0) return;
     try {
-      const nodeRows = await readRows(NODE_DATA);
-      const aggRows  = await readRows(AGGREGATE_DATA);
+      const nodeRows = await readSiteRows(NODE_DATA);
 
       let lastValidNode = null;
       for (let i = nodeRows.length - 1; i >= 0; i--) {
@@ -419,14 +508,14 @@ if (process.env.NODE_ENV !== 'test') {
 
       if (!lastValidNode) return;
 
-      const lastAgg = aggRows[aggRows.length - 1];
+      const summary = summarise(nodeRows, () => true);
       const data = {
         node: parseNodeRow(lastValidNode),
-        aggregate: {
-          stageName:  getVal(lastAgg, 'Stage Name') || 'NORMAL',
-          riskAvg:    parseFloat(getVal(lastAgg, 'Risk Avg'))     || 0,
-          online:     parseInt(getVal(lastAgg, 'Online'))         || 0,
-          totalNodes: parseInt(getVal(lastAgg, 'Total Nodes'))    || 0
+        aggregate: summary && {
+          stageName:  summary.stageName,
+          riskAvg:    summary.riskAvg,
+          online:     summary.online,
+          totalNodes: summary.totalNodes
         },
         broadcastTime: new Date().toISOString()
       };

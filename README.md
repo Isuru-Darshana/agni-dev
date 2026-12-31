@@ -41,11 +41,11 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 80 passing |
+| Test Cases | 181 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
-| Branch Coverage | 82.92% |
+| Branch Coverage | 94.92% |
 
 ---
 
@@ -99,7 +99,8 @@ agni-dev/
 │   ├── package.json            # Dependencies and scripts
 │   ├── Dockerfile              # Multi-stage container build
 │   └── tests/
-│       └── api.test.js         # Jest + Supertest test suite (80 tests)
+│       ├── api.test.js         # Backend API tests (124 tests)
+│       └── status.test.js      # Dashboard status rule tests (57 tests)
 │
 ├── frontend/                   # Static dashboard
 │   ├── index.html              # Main dashboard page
@@ -149,11 +150,11 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 50 test cases across 6 test suites
+- 181 test cases in 2 files
 - 100% statement coverage
 - 100% function coverage
 - 100% line coverage
-- 82.92% branch coverage
+- 94.92% branch coverage
 
 #### 2. Security Pipeline (`security.yml`)
 
@@ -230,10 +231,34 @@ Base URL: `https://d3ohbekocsl7zs.cloudfront.net`. CloudFront passes `/api/*` an
 |--------|----------|-------------|
 | GET | `/health` | Service health check (used by ECS, does not call Google Sheets) |
 | GET | `/ready` | 200 if Google Sheets is reachable, otherwise 503 |
-| GET | `/api/sensor-data` | All sensor readings (filtered). Optional `since` parameter |
-| GET | `/api/sensor-data/latest` | Most recent valid reading |
-| GET | `/api/aggregate` | Latest system-wide aggregated data. Optional `since` parameter |
-| GET | `/api/alerts` | Fire alert history. Optional `since` parameter |
+| GET | `/api/sensor-data` | All sensor readings. Optional `since`, `view` and `includeTest` parameters |
+| GET | `/api/sensor-data/latest` | Most recent valid reading. Optional `includeTest` parameter |
+| GET | `/api/aggregate` | Summary of all nodes, worked out from the latest reading of each. Optional `since` and `includeTest` parameters |
+| GET | `/api/alerts` | Fire alert history. Optional `since` and `includeTest` parameters |
+
+With `view=dashboard`, `/api/sensor-data` leaves out repeated uploads of the same reading and always includes each node's last reading, even when it is older than `since`.
+
+#### Fields that can be null
+
+| Field | Endpoints | Meaning |
+|-------|-----------|---------|
+| `windMs`, `windGustMs` | sensor data | Wind and gust in m/s. `0` is calm air. `null` means no data. Context only, not part of the risk score |
+| `siteId` | sensor data, alerts | Site of the node, such as `KN`. `null` when the row has none |
+| `soc` | sensor data | Battery charge in %. `null` when it is blank or outside 0 to 100. A node sends 255 when it can't read its battery gauge |
+
+#### Sites and bench tests
+
+- A node is identified by its site and node ID together, so Node 1 at `KN` and Node 1 at `AB` are two nodes. The dashboard shows the site only when there are several.
+- A row without a Site ID counts as site `UNKNOWN`. The exception is the changeover to the new column: while there is only one named site, and every row without a Site ID is older than that site's first row, the older rows belong to that site.
+- Rows with Site ID `TEST` are bench tests. Every endpoint leaves them out. Add `includeTest=1` to include them when debugging.
+
+#### How the aggregate is worked out
+
+- It uses `NodeData`, not the `AggregateData` tab. A repeated upload of an old reading does not count as a new one.
+- A node is online if its last row says so and its last new reading is at most 35 minutes old, or 125 minutes in rain.
+- Averages, stage and stage counts cover online nodes only. When none is online, `stale` is `true`, `online` is 0 and the values are the last known ones. They are `null`, with stage `UNKNOWN`, if no node ever sent a reading.
+- `timestamp` is the time of the newest reading.
+- Nodes without a row in the week before the newest row are not counted, and neither are node IDs above 7, which old bench tests used.
 
 #### Filtering by time
 
@@ -244,7 +269,7 @@ GET /api/sensor-data?since=2026-07-01
 GET /api/alerts?since=2026-07-01T00:00:00Z
 ```
 
-Times without an offset are read as Sri Lanka time (UTC+05:30), like the sheet timestamps. Set `SHEET_UTC_OFFSET` on the backend to change this. An invalid value returns 400. `/api/aggregate` returns 404 when no row is recent enough.
+Times without an offset are read as Sri Lanka time (UTC+05:30), like the sheet timestamps. Set `SHEET_UTC_OFFSET` on the backend to change this. An invalid value returns 400. `/api/aggregate` counts only nodes with a row since that time, and returns 404 when there are none.
 
 ### WebSocket (planned)
 
@@ -252,7 +277,7 @@ Not live yet: the load balancer has no listener on port 8080, so the dashboard p
 
 ### Data Source
 
-Google Sheets via service account authentication using `google-spreadsheet` v4 and `google-auth-library`. Data is read from the `NodeData`, `AggregateData` and `Alerts` tabs. At startup, `buildHeaderMap` reads the header row of each tab, so values are looked up by column name within their own tab. Restart the backend after changing a header row.
+Google Sheets via service account authentication using `google-spreadsheet` v4 and `google-auth-library`. Data is read from the `NodeData` and `Alerts` tabs. At startup, `buildHeaderMap` reads the header row of each tab, so values are looked up by column name within their own tab. Restart the backend after changing a header row, for example after adding the `Wind (m/s)`, `Wind Gust (m/s)` and `Site ID` columns. Until then, new columns read as `null`.
 
 ---
 
@@ -263,12 +288,13 @@ Google Sheets via service account authentication using `google-spreadsheet` v4 a
 Features:
 
 - Sensor data polled from the REST API (WebSocket updates are planned)
-- Nodes shown as OFFLINE when their last reading is older than 35 minutes, with a "last seen" time
+- Nodes shown as OFFLINE when their last reading is older than 35 minutes (125 in rain), with a "last seen" time
 - Fire risk level taken from the most severe stage reported by any online node, or shown as unknown without current data
-- Multi-node monitoring support
+- Multi-node monitoring support, with nodes told apart by site
+- Wind and gust, as context only and not part of the risk score
 - Fire stage indicators (NORMAL / ALERT / ELEVATED / CRITICAL)
 - Temperature, humidity, pressure, gas resistance display
-- Battery SOC and RSSI monitoring
+- Battery SOC and RSSI monitoring, with a dash when the battery level is unknown
 - Rate-of-change parameters (temp, humidity, gas)
 - Auto-refresh every 5 seconds
 - Real field test data from Knuckles Conservation Forest (December 2025)
@@ -314,7 +340,7 @@ npm test
 ### Coverage Report
 
 ```bash
-npm run test:coverage
+npm test
 ```
 
 ### Results
@@ -322,7 +348,7 @@ npm run test:coverage
 ```
 File       | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
 -----------|---------|----------|---------|---------|------------------
-server.js  |   100   |  82.92   |   100   |   100   | (short-circuit ||)
+server.js  |   100   |  94.92   |   100   |   100   | (short-circuit ||)
 ```
 
 ### Test Stack
@@ -349,12 +375,20 @@ server.js  |   100   |  82.92   |   100   |   100   | (short-circuit ||)
 | 500 when sheet throws | 4 | Error propagation per endpoint |
 | 404 no valid rows | 2 | Empty and invalid row sets |
 | Internal helpers | 4 | buildHeaderMap, initSheet, missing columns |
-| Column mapping | 3 | NodeData, AggregateData and Alerts each use their own columns |
-| **Total** | **80** | |
+| Column mapping | 3 | NodeData and Alerts each use their own columns, including wind and site |
+| GET /api/sensor-data?view=dashboard | 3 | Repeated uploads left out, last reading kept |
+| Safe responses | 10 | General error messages, no caching, unknown and stale values |
+| Sheet cache | 3 | Shared reads, failed reads retried |
+| Wind and Site ID | 5 | Missing columns, blank cells and zero |
+| Rows from the TEST site | 5 | Left out of each endpoint unless includeTest=1 |
+| Nodes at several sites | 3 | Same node ID at two sites, rows without a site |
+| Aggregate from NodeData | 15 | Latest reading per node, silent nodes, repeated uploads |
+| Dashboard status rules | 57 | Stages, silent nodes, sites, wind, alerts, daily summary, CSV export |
+| **Total** | **181** | |
 
 ### Coverage Strategy
 
-Branch coverage of 82.92% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
+Coverage is for `backend/server.js` only. Branch coverage of 94.92% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
 
 ---
 

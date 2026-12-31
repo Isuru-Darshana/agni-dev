@@ -5,6 +5,7 @@
 const AgniScene = (() => {
     const NARROW = 1180; // Same width as the first media query in style.css
     const SVG = 'http://www.w3.org/2000/svg';
+    const CENTRAL = 'central';
     const hero = document.getElementById('hero');
     const ridgesSvg = document.getElementById('ridges');
     const box = document.getElementById('lights');
@@ -66,7 +67,7 @@ const AgniScene = (() => {
         const hot = Boolean(node.reading) && node.stage.level >= 2 && (node.online || Date.now() - node.reading.time <= AgniStatus.DAY);
         const text = !node.reading ? 'No readings yet' : !node.online ? `Silent, was ${node.stage.name}`
             : node.stage.key === 'rain' ? 'Rain' : ['All clear', 'Watch', 'Warning signs', 'Possible fire'][node.stage.level];
-        return { key: String(node.id), id: node.id, name: `Node ${node.id}`, short: String(node.id), text, stage: node.online ? node.stage.key : 'offline', live: node.online, hot };
+        return { key: node.key, name: `Node ${node.label}`, short: node.label, text, stage: node.online ? node.stage.key : 'offline', live: node.online, hot };
     }
 
     function drawLights() {
@@ -80,7 +81,7 @@ const AgniScene = (() => {
         const lights = state.nodes.map(describeLight);
         if (!narrow) {
             const live = state.nodes.some(node => node.online);
-            lights.splice(Math.ceil(lights.length / 2), 0, { key: 'central', name: 'Central node', short: 'Central', text: live ? 'Receiving' : 'Nothing received', stage: live ? 'normal' : 'offline', live });
+            lights.splice(Math.ceil(lights.length / 2), 0, { key: CENTRAL, name: 'Central node', short: 'Central', text: live ? 'Receiving' : 'Nothing received', stage: live ? 'normal' : 'offline', live });
         }
         const left = narrow ? 0 : width * 0.52;
         const slot = (width - left - (narrow ? 0 : 40)) / lights.length;
@@ -98,19 +99,19 @@ const AgniScene = (() => {
             const small = item.querySelector('small');
             small.textContent = light.text;
             small.hidden = slot < 150;
-            if (light.id) item.setAttribute('aria-label', `${light.name}: ${light.text}. Show its readings.`);
+            if (light.key !== CENTRAL) item.setAttribute('aria-label', `${light.name}: ${light.text}. Show its readings.`);
             places.set(light.key, { x: px, y: mid(px), hot: light.hot });
         });
         old.forEach(item => item.remove());
     }
 
     function createLight(light) {
-        const item = document.createElement(light.id ? 'button' : 'div');
+        const item = document.createElement(light.key !== CENTRAL ? 'button' : 'div');
         item.dataset.key = light.key;
         item.innerHTML = '<span class="chip"><strong></strong><small></small></span><span class="stem"></span><span class="bulb"></span>';
-        if (light.id) {
+        if (light.key !== CENTRAL) {
             item.type = 'button';
-            item.addEventListener('click', () => onChoose(light.id));
+            item.addEventListener('click', () => onChoose(light.key));
         }
         box.append(item);
         return item;
@@ -126,11 +127,11 @@ const AgniScene = (() => {
     let before = 0;
 
     // A reading has just arrived: send a dot from the node to the central node
-    function signal(id) {
+    function signal(key) {
         if (still.matches || document.hidden) return;
-        const item = box.querySelector(`[data-key="${id}"]`);
+        const item = [...box.children].find(child => child.dataset.key === key);
         if (item) flash(item);
-        if (places.has(String(id)) && places.has('central')) signals.push({ from: String(id), t: 0 });
+        if (places.has(key) && places.has(CENTRAL)) signals.push({ from: key, t: 0 });
     }
 
     function flash(item) {
@@ -168,7 +169,7 @@ const AgniScene = (() => {
         }
 
         for (const node of state.nodes) {
-            const place = places.get(String(node.id));
+            const place = places.get(node.key);
             if (place?.hot && node.online && Math.random() < seconds * (node.stage.level === 3 ? 14 : 6)) {
                 smoke.push({ x: place.x + (Math.random() - 0.5) * 18, y: place.y, age: 0, life: 4 + Math.random() * 2, drift: 14 + Math.random() * 16, turn: Math.random() * 6 });
             }
@@ -181,7 +182,7 @@ const AgniScene = (() => {
             blob(x, puff.y - 42 * puff.age, radius, radius, '70,48,42', 0.4 * (1 - t) * Math.min(1, t * 8));
         }
 
-        const central = places.get('central');
+        const central = places.get(CENTRAL);
         signals = central ? signals.filter(dot => {
             dot.t += seconds / 1.3;
             const from = places.get(dot.from);

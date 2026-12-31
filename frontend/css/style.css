@@ -168,6 +168,7 @@ button.gauge-row:hover b:first-child { text-decoration: underline; text-underlin
 .guide p:first-child { display: flex; justify-content: space-between; gap: 12px; }
 .guide span { color: var(--soft); text-align: right; }
 
+.wind-title { margin-top: 32px; }
 .rows { margin-top: 12px; }
 .rows > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); }
 .rows dt { font-weight: 600; }

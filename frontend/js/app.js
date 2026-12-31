@@ -112,7 +112,7 @@ async function refresh() {
     const all = days > loadedDays;
     const since = all ? now - days * S.DAY : Math.min(lastRefresh - 10 * S.MINUTE, now - 60 * S.MINUTE);
     const wasLoaded = loaded;
-    const before = new Map(nodes.map(node => [node.id, node.reading ? node.reading.time : 0]));
+    const before = new Map(nodes.map(node => [node.key, node.reading ? node.reading.time : 0]));
     try {
         const fresh = S.prepare(await fetchRows(since));
         rows = S.merge(all ? [] : rows, fresh, now - days * S.DAY);
@@ -127,7 +127,7 @@ async function refresh() {
         refreshing = false;
     }
     render();
-    if (wasLoaded && !failed) nodes.filter(node => node.online && node.reading.time > (before.get(node.id) || 0)).forEach(node => AgniScene.signal(node.id));
+    if (wasLoaded && !failed) nodes.filter(node => node.online && node.reading.time > (before.get(node.key) || 0)).forEach(node => AgniScene.signal(node.key));
     if (!failed && daysNeeded() > loadedDays) refresh(); // A longer period was chosen while this was loading
 }
 
@@ -144,8 +144,8 @@ function render() {
     nodes = S.buildNodes(rows, now);
     alerts = loaded ? S.listAlerts(rows, nodes, now, now - 7 * S.DAY) : [];
     site = describe(now);
-    if (view !== 'all' && !nodes.some(node => node.id === view)) view = 'all';
-    if (nodes.length === 1) view = nodes[0].id;
+    if (view !== 'all' && !nodes.some(node => node.key === view)) view = 'all';
+    if (nodes.length === 1) view = nodes[0].key;
 
     document.body.dataset.theme = site.theme;
     document.body.dataset.page = page;
@@ -217,26 +217,26 @@ function tick() {
     const ago = seconds < 3 ? 'just now' : seconds < 60 ? `${seconds} s ago` : `${S.formatAge(now - lastRefresh)} ago`;
     setText('updated', !loaded ? (failed ? 'Can’t connect, trying again' : 'Connecting') : failed ? `Can’t connect. Last updated ${ago}` : `${live ? 'Live. Updated' : 'Checked'} ${ago}`);
     if (loaded && page === 'live' && view !== 'all') {
-        const node = nodes.find(n => n.id === view);
+        const node = nodes.find(n => n.key === view);
         if (node.reading) renderRows('equipment', S.describeEquipment(node, now), true);
     }
 }
 
 // ── Live page ─────────────────────────────────────────
-function choose(id) {
-    view = id === 'all' ? 'all' : Number(id);
+function choose(key) {
+    view = key;
 }
 
 function renderLive(now) {
     $('nodeSwitch').hidden = nodes.length < 2;
-    renderSwitch('nodeSwitch', [['all', 'All nodes'], ...nodes.map(node => [node.id, `Node ${node.id}`])], view, choose);
+    renderSwitch('nodeSwitch', [['all', 'All nodes'], ...nodes.map(node => [node.key, `Node ${node.label}`])], view, choose);
     $('allView').hidden = view !== 'all';
     $('nodeView').hidden = view === 'all';
     $('eventsSection').hidden = false;
     if (view === 'all') renderAllNodes(now);
-    else renderNode(nodes.find(node => node.id === view), now);
+    else renderNode(nodes.find(node => node.key === view), now);
 
-    const events = S.listEvents(rows, now).filter(event => view === 'all' || event.nodeId === view).slice(0, 10);
+    const events = S.listEvents(rows, now).filter(event => view === 'all' || event.nodeKey === view).slice(0, 10);
     renderList($('events'), events.length ? events : [null], event => (event ? `${event.time} ${event.text}` : 'none'),
         event => event ? el('li', {}, el('time', { datetime: new Date(event.time).toISOString() }, S.formatTime(event.time, now)), el('span', {}, event.text))
             : el('li', { class: 'none' }, 'Nothing changed in the last 24 hours.'),
@@ -249,17 +249,17 @@ function renderAllNodes(now) {
 
     const box = $('gauges');
     if (!box.children.length) box.append(el('div', { class: 'list' }), el('div', { class: 'gauge-row scale-row' }, AgniCharts.createScale()));
-    renderList(box.firstChild, sorted, node => node.id,
-        node => el('button', { class: 'gauge-row', type: 'button' }, el('b', {}, `Node ${node.id}`), AgniCharts.createGauge(), el('strong'), el('span')),
+    renderList(box.firstChild, sorted, node => node.key,
+        node => el('button', { class: 'gauge-row', type: 'button' }, el('b', {}, `Node ${node.label}`), AgniCharts.createGauge(), el('strong'), el('span')),
         (row, node) => {
-            row.onclick = () => openNode(node.id);
+            row.onclick = () => openNode(node.key);
             AgniCharts.updateGauge(row.children[1], node);
             setValue(row.children[2], node.reading ? String(Math.round(node.reading.riskScore)) : '');
             setText(row.children[3], !node.reading ? 'No readings yet' : node.online ? node.stage.name : `Silent, was ${node.stage.name}`);
         });
 
-    renderList($('nodeTable'), sorted, node => node.id,
-        node => el('tr', {}, el('th', { scope: 'row' }, el('i', { class: 'dot' }), `Node ${node.id}`), ...[1, 2, 3, 4, 5].map(() => el('td'))),
+    renderList($('nodeTable'), sorted, node => node.key,
+        node => el('tr', {}, el('th', { scope: 'row' }, el('i', { class: 'dot' }), `Node ${node.label}`), ...[1, 2, 3, 4, 5].map(() => el('td'))),
         (row, node) => {
             const { reading } = node;
             row.dataset.stage = node.online ? node.stage.key : 'offline';
@@ -279,10 +279,11 @@ function renderAllNodes(now) {
     renderList($('figureRows'), figures, figure => figure.name,
         figure => el('tr', {}, el('th', { scope: 'row' }, figure.name), el('td'), el('td'), el('td')),
         (row, figure) => [figure.highest, figure.average, figure.lowest].forEach((text, i) => setValue(row.children[i + 1], text)));
+    renderRows('wind', S.describeWind(nodes));
 }
 
-function openNode(id) {
-    view = id;
+function openNode(key) {
+    view = key;
     render();
     $('nodeSwitch').scrollIntoView({ block: 'start' });
 }
@@ -291,7 +292,7 @@ function renderRows(id, items, quiet = false) {
     renderList($(id), items, item => item.name,
         item => el('div', {}, el('dt', {}, item.name, el('small')), el('dd', { class: 'value' })),
         (row, item) => {
-            setText(row.querySelector('small'), item.meaning);
+            setText(row.querySelector('small'), item.meaning || '');
             (quiet ? setText : setValue)(row.lastChild, item.value);
         });
 }
@@ -300,11 +301,11 @@ function renderNode(node, now) {
     const { reading } = node;
     $('gaugeSection').hidden = $('equipmentSection').hidden = !reading;
     // Values of another node are not a change, so start clean
-    if ($('nodeView').dataset.node !== String(node.id)) {
-        $('nodeView').dataset.node = node.id;
+    if ($('nodeView').dataset.node !== node.key) {
+        $('nodeView').dataset.node = node.key;
         ['readings', 'equipment', 'score', 'gauge'].forEach(id => $(id).replaceChildren());
     }
-    setText('readingsTitle', `${node.online || !reading ? 'Readings' : 'Last readings'} from Node ${node.id}`);
+    setText('readingsTitle', `${node.online || !reading ? 'Readings' : 'Last readings'} from Node ${node.label}`);
     if (!reading) {
         setText('readingsTime', 'This node hasn’t reported yet. Check that it is switched on and in radio range.');
     } else {
@@ -319,8 +320,8 @@ function renderNode(node, now) {
         renderRows('readings', S.describeReadings(reading));
         renderRows('equipment', S.describeEquipment(node, now), true);
     }
-    setText('nodeChartNote', !reading || now - reading.time > S.DAY ? `Node ${node.id} sent no readings in the last 24 hours.` : 'Gaps mean the node was silent.');
-    AgniCharts.draw($('nodeChart'), { nodes: [node], rows, measure: 'risk', start: now - S.DAY, now, label: `Fire risk of Node ${node.id} over the last 24 hours` });
+    setText('nodeChartNote', !reading || now - reading.time > S.DAY ? `Node ${node.label} sent no readings in the last 24 hours.` : 'Gaps mean the node was silent.');
+    AgniCharts.draw($('nodeChart'), { nodes: [node], rows, measure: 'risk', start: now - S.DAY, now, label: `Fire risk of Node ${node.label} over the last 24 hours` });
 }
 
 // ── History page ──────────────────────────────────────
@@ -338,7 +339,7 @@ function renderHistory(now) {
     // For gas, a lower value is the one to notice
     const peak = shown.reduce((a, b) => (!a || (measure === 'gas' ? b[field] < a[field] : b[field] > a[field]) ? b : a), null);
     setText('historyNote', period > loadedDays ? 'Loading the longer period.' : !peak ? 'No node sent readings in this period.'
-        : `The ${measure === 'gas' ? 'lowest' : 'highest'} value was ${format(peak[field])}, at Node ${peak.nodeId}, ${S.formatTime(peak.time, now)}. Gaps mean a node was silent.`);
+        : `The ${measure === 'gas' ? 'lowest' : 'highest'} value was ${format(peak[field])}, at Node ${peak.label}, ${S.formatTime(peak.time, now)}. Gaps mean a node was silent.`);
     $('download').disabled = !shown.length;
     AgniCharts.drawKey($('historyKey'), nodes);
     AgniCharts.draw($('historyChart'), { nodes, rows, measure, start, now, label: `${name} of each node. ${$('historyNote').textContent}` });
@@ -376,7 +377,7 @@ function renderAlerts(now) {
 }
 
 function renderAlertList(box, list, now) {
-    renderList(box, list.length ? list : [null], alert => (alert ? `${alert.type} ${alert.nodeId} ${alert.time}` : 'none'),
+    renderList(box, list.length ? list : [null], alert => (alert ? `${alert.type} ${alert.nodeKey} ${alert.time}` : 'none'),
         alert => alert ? el('li', {}, el('i', { class: 'dot' }), el('div', {}, el('p', {}, el('b')), el('p')), el('div', { class: 'when' }, el('time'), el('small')))
             : el('li', { class: 'none' }, 'No earlier alerts.'),
         (item, alert) => {
