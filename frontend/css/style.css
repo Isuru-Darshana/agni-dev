@@ -52,6 +52,8 @@ h3 { font-size: 16px; font-weight: 600; }
 .logo { display: flex; align-items: center; gap: 10px; font-size: 26px; line-height: 32px; white-space: nowrap; }
 .nav nav a[aria-current] { color: var(--ink); font-weight: 600; }
 .count { display: inline-block; min-width: 22px; padding: 0 6px; border-radius: 11px; background: var(--critical); color: var(--paper); font-size: 14px; font-weight: 600; line-height: 22px; text-align: center; }
+.account { display: flex; gap: 20px; }
+.account button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
 .updated { display: flex; align-items: center; gap: 10px; margin-left: auto; color: var(--soft); font-variant-numeric: tabular-nums; }
 .beacon { position: relative; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--offline); }
 .beacon.live { background: var(--normal); }

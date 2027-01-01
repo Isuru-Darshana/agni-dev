@@ -53,3 +53,8 @@ variable "target_group_arn" {
 variable "alb_sg_id" {
   type = string
 }
+
+variable "auth_settings" {
+  description = "Sign-in settings for the backend. None of them is a secret"
+  type        = map(string)
+}

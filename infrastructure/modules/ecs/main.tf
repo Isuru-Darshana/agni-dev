@@ -14,19 +14,13 @@ resource "aws_security_group" "ecs" {
   description = "Created in ECS Console"
   vpc_id      = data.aws_vpc.default.id
 
-  # API traffic is only accepted from the load balancer
+  # API traffic is only accepted from the load balancer. The WebSocket port stays closed:
+  # tasks have public addresses, and it sends readings to anyone who connects.
   ingress {
     from_port       = var.container_port
     to_port         = var.container_port
     protocol        = "tcp"
     security_groups = [var.alb_sg_id]
-  }
-
-  ingress {
-    from_port   = var.websocket_port
-    to_port     = var.websocket_port
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
   }
 
   egress {
@@ -92,6 +86,8 @@ resource "aws_ecs_task_definition" "this" {
         protocol      = "tcp"
       }
     ]
+
+    environment = [for name, value in var.auth_settings : { name = name, value = value }]
 
     secrets = [
       { name = "SHEET_ID",      valueFrom = "${var.secret_arn}:SHEET_ID::" },

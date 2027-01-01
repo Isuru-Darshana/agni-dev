@@ -69,3 +69,15 @@ variable "websocket_port" {
   type        = number
   default     = 8080
 }
+
+variable "auth_enabled" {
+  description = "Require a sign-in for the API. Only reaches the running service with the manual step in the README"
+  type        = bool
+  default     = false
+}
+
+variable "site_ids" {
+  description = "Sites that landowners can be given"
+  type        = set(string)
+  default     = ["KN"]
+}

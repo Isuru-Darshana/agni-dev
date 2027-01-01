@@ -41,11 +41,11 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 181 passing |
+| Test Cases | 331 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
-| Branch Coverage | 94.92% |
+| Branch Coverage | 97.06% |
 
 ---
 
@@ -96,10 +96,13 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 agni-dev/
 ├── backend/                    # Node.js REST API + WebSocket server (WebSocket not exposed yet)
 │   ├── server.js               # Main application entry point
+│   ├── auth.js                 # Sign-in checks, off by default
 │   ├── package.json            # Dependencies and scripts
 │   ├── Dockerfile              # Multi-stage container build
 │   └── tests/
 │       ├── api.test.js         # Backend API tests (124 tests)
+│       ├── access.test.js      # Who may use which route (114 tests)
+│       ├── signin.test.js      # Dashboard sign-in and limited views (36 tests)
 │       └── status.test.js      # Dashboard status rule tests (57 tests)
 │
 ├── frontend/                   # Static dashboard
@@ -120,6 +123,7 @@ agni-dev/
 │       ├── ecs/                # AWS ECS Fargate cluster + service
 │       ├── alb/                # Application Load Balancer
 │       ├── iam/                # IAM roles and policies
+│       ├── cognito/            # Sign-in: user pools, groups and dashboard clients
 │       ├── s3/                 # S3 bucket for frontend
 │       ├── cloudfront/         # CloudFront distribution
 │       └── secrets/            # Secrets Manager
@@ -150,11 +154,11 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 181 test cases in 2 files
+- 331 test cases in 4 files
 - 100% statement coverage
 - 100% function coverage
 - 100% line coverage
-- 94.92% branch coverage
+- 97.06% branch coverage
 
 #### 2. Security Pipeline (`security.yml`)
 
@@ -199,7 +203,7 @@ Push to main → Build Docker Image
 |---------|---------|---------------|
 | ECS Fargate | Container orchestration | 1 vCPU, 2GB RAM |
 | ECR | Container registry | Lifecycle: keep last 5 images |
-| ALB | Load balancer | HTTP:80 → Container:3000 |
+| ALB | Load balancer | HTTP:80 → Container:3000. Accepts CloudFront addresses only, once applied |
 | S3 | Frontend hosting | Public static website (`agni-guard-dashboard-355258598373`) |
 | CloudFront | HTTPS and CDN | S3 by default, `/api/*` and `/ready` to the ALB without caching |
 | Secrets Manager | Credentials management | Injected at runtime |
@@ -223,7 +227,7 @@ Internet → ALB (port 80) → ECS Security Group (port 3000)
 
 ## Backend API
 
-Base URL: `https://d3ohbekocsl7zs.cloudfront.net`. CloudFront passes `/api/*` and `/ready` to the backend. `/health` is only used by the load balancer, at `http://agni-guard-alb-683908853.ap-south-1.elb.amazonaws.com/health`.
+Base URL: `https://d3ohbekocsl7zs.cloudfront.net`. CloudFront passes `/api/*` and `/ready` to the backend. `/health` is only used by the load balancer and ECS. Once the Terraform in this repository is applied, the load balancer accepts traffic from CloudFront only, so `/health` can't be opened from a browser.
 
 ### Endpoints
 
@@ -235,6 +239,10 @@ Base URL: `https://d3ohbekocsl7zs.cloudfront.net`. CloudFront passes `/api/*` an
 | GET | `/api/sensor-data/latest` | Most recent valid reading. Optional `includeTest` parameter |
 | GET | `/api/aggregate` | Summary of all nodes, worked out from the latest reading of each. Optional `since` and `includeTest` parameters |
 | GET | `/api/alerts` | Fire alert history. Optional `since` and `includeTest` parameters |
+| GET | `/api/status` | Status level: `siteId`, `nodeId`, `stage` and `online` of each node. Optional `site` and `includeTest` parameters |
+| GET | `/api/public/status` | For visitors: name, worst stage and last update of each site. Never nodes, readings or locations |
+| GET | `/api/public/config` | Whether a sign-in is needed, and where |
+| GET | `/api/me` | Role and site of the signed-in account |
 
 With `view=dashboard`, `/api/sensor-data` leaves out repeated uploads of the same reading and always includes each node's last reading, even when it is older than `since`.
 
@@ -270,6 +278,41 @@ GET /api/alerts?since=2026-07-01T00:00:00Z
 ```
 
 Times without an offset are read as Sri Lanka time (UTC+05:30), like the sheet timestamps. Set `SHEET_UTC_OFFSET` on the backend to change this. An invalid value returns 400. `/api/aggregate` counts only nodes with a row since that time, and returns 404 when there are none.
+
+### Sign-in
+
+Off by default. While `AUTH_ENABLED` is not `true`, every route works without a sign-in, as before.
+
+| Role | May read |
+|------|----------|
+| admin | Everything at all sites. The only role that can use `includeTest=1`. Needs an authenticator app |
+| primary | All data routes, all sites |
+| secondary | `/api/status`, all sites |
+| landowner | `/api/status`, own site only |
+| installer | No sensor data. Only `/api/me` |
+| no sign-in | `/api/public/status` and `/api/public/config` |
+
+- **Answers:** 401 without a valid token, 403 when the role is not enough, and 503 when Cognito's keys can't be fetched. A route without a rule is closed.
+- **Roles** come from Cognito groups. `admin` counts only in the admin pool. An account with no role, or with more than one, gets nothing. A landowner also needs exactly one site group, such as `site-KN`.
+- **Landowners** see only rows that carry their own Site ID. Rows without a Site ID are hidden from them.
+- **Public stage** is the worst stage of the online nodes. A node that went silent at Elevated or Critical still counts for 24 hours. With no current data it is `UNKNOWN`.
+- **Public site names** are set in `PUBLIC_SITE_NAMES` in `server.js`. Other sites show as "Agni Guard site". Never use the name of a village, property or resort.
+- **Tokens** stay in the page's memory and are never stored or logged. Reloading the page means signing in again.
+- **WebSocket:** the server does not start while sign-in is on, because it has no sign-in of its own. The dashboard doesn't use it.
+
+#### Turning it on
+
+Needs the Cognito resources from Terraform, and a deployed release that includes `auth.js`.
+
+1. Set `auth_enabled = true` in `terraform.tfvars`, then run `terraform apply`. This registers a new task definition revision. The service does not use it yet.
+2. In the Cognito console, create the accounts and add each to its groups. Admins go in the `agni-guard-admin` pool and everyone else in `agni-guard-users`.
+3. Move the service to the new revision:
+
+   ```bash
+   aws ecs update-service --cluster agni-guard-cluster --service agni-guard-backend-production --task-definition agni-guard-backend --region ap-south-1
+   ```
+
+Later deploys keep the setting, because each one copies the running revision. To turn it off, set `auth_enabled = false` and repeat steps 1 and 3. If a setting is missing, the backend refuses to start and ECS returns to the previous revision.
 
 ### WebSocket (planned)
 
@@ -348,7 +391,8 @@ npm test
 ```
 File       | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
 -----------|---------|----------|---------|---------|------------------
-server.js  |   100   |  94.92   |   100   |   100   | (short-circuit ||)
+auth.js    |   100   |   100    |   100   |   100   |
+server.js  |   100   |  96.50   |   100   |   100   | (short-circuit ||)
 ```
 
 ### Test Stack
@@ -384,11 +428,13 @@ server.js  |   100   |  94.92   |   100   |   100   | (short-circuit ||)
 | Nodes at several sites | 3 | Same node ID at two sites, rows without a site |
 | Aggregate from NodeData | 15 | Latest reading per node, silent nodes, repeated uploads |
 | Dashboard status rules | 57 | Stages, silent nodes, sites, wind, alerts, daily summary, CSV export |
-| **Total** | **181** | |
+| Access (`access.test.js`) | 114 | 401 and 403 for each role and route, own site only, public routes, the switch |
+| Dashboard sign-in (`signin.test.js`) | 36 | PKCE, tokens never stored, renewal, view of each role |
+| **Total** | **331** | |
 
 ### Coverage Strategy
 
-Coverage is for `backend/server.js` only. Branch coverage of 94.92% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
+Coverage is for `backend/server.js` and `backend/auth.js` only. Branch coverage of 97.06% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
 
 ---
 
@@ -440,9 +486,10 @@ Region: ap-south-1
 | `iam` | Execution role + task role + inline policies + policy attachments |
 | `s3` | S3 bucket + website config + public access block + bucket policy |
 | `cloudfront` | CloudFront distribution for the dashboard and API |
+| `cognito` | 2 user pools, 2 clients, 2 domains and 6 groups for sign-in. No users |
 | `secrets` | Secrets Manager secret reference |
 
-**Total AWS resources managed: 20**
+**Total AWS resources managed: 20**, plus 12 for sign-in once applied
 
 ---
 

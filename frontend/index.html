@@ -26,6 +26,11 @@
             <a href="#about">About the project</a>
         </nav>
         <p class="updated"><span id="beacon" class="beacon"></span><span id="updated">Connecting</span></p>
+        <p id="account" class="account" hidden>
+            <button id="signIn" type="button">Sign in</button>
+            <button id="signInAdmin" type="button">Admin sign-in</button>
+            <button id="signOut" type="button">Sign out</button>
+        </p>
     </header>
 
     <main>
@@ -109,6 +114,18 @@
             <section id="eventsSection" aria-labelledby="eventsTitle" hidden>
                 <h2 id="eventsTitle">What happened</h2>
                 <ol id="events" class="events"></ol>
+            </section>
+        </div>
+
+        <!-- Visitors, secondary contacts and landowners, while sign-in is on -->
+        <div id="page-limited" class="page" hidden>
+            <section aria-labelledby="limitedTitle">
+                <h2 id="limitedTitle"></h2>
+                <p id="limitedNote" class="sub"></p>
+                <table class="table">
+                    <thead><tr id="limitedHead"></tr></thead>
+                    <tbody id="limitedRows"></tbody>
+                </table>
             </section>
         </div>
 
@@ -214,6 +231,7 @@
 
     <script src="js/status.js"></script>
     <script src="js/demo.js"></script>
+    <script src="js/signin.js"></script>
     <script src="js/charts.js"></script>
     <script src="js/scene.js"></script>
     <script src="js/app.js"></script>

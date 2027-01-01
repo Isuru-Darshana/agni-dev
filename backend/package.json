@@ -8,12 +8,13 @@
     "dev": "nodemon server.js",
     "test": "jest --coverage",
     "test:ci": "jest --coverage --ci --forceExit",
-    "lint": "eslint server.js"
+    "lint": "eslint server.js auth.js"
   },
   "dependencies": {
     "@aws-sdk/client-cloudwatch": "^3.400.0",
     "@aws-sdk/client-secrets-manager": "^3.400.0",
     "@aws-sdk/client-sns": "^3.400.0",
+    "aws-jwt-verify": "^5.2.1",
     "cors": "^2.8.5",
     "dotenv": "^16.3.1",
     "express": "^4.18.2",
@@ -33,7 +34,8 @@
     "testEnvironment": "node",
     "coverageDirectory": "coverage",
     "collectCoverageFrom": [
-      "server.js"
+      "server.js",
+      "auth.js"
     ],
     "coverageThreshold": {
       "global": {
