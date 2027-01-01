@@ -4,6 +4,7 @@ const express = require('express');
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const S = require('./structure');
 const { createStore } = require('./store');
+const { createExamples, markExamples } = require('./examples');
 
 const ROLE_NAMES = new Map([
   ['admin', 'Project team'], ['primary', 'Forest Department'], ['secondary', 'Police or fire brigade'], ['landowner', 'Landowner'], ['installer', 'Installer']
@@ -15,7 +16,7 @@ const LANDOWNER_STATES = ['Seen', 'Arrived', 'Fire confirmed', 'False alarm'];
 const MAX_NOTE = 200;
 const CONFIRM_ABOVE_METRES = 100;
 const BODY_LIMIT = '2kb';
-const NEW_PATHS = /^\/(public\/regions|regions|villages|sites|nodes|admin)(\/|$)/i;
+const NEW_PATHS = /^\/(public\/regions|regions|villages|sites|nodes|admin|examples)(\/|$)/i;
 const SITE_NOTE = 'The site code must match the SITE_ID that the firmware of this site is built with. Landowners also need the sign-in group of the site.';
 
 // An answer other than success
@@ -51,6 +52,7 @@ const NAME_RULE = ['name', S.isName, 'Give a name of 2 to 60 letters or digits']
 function makeId(name) {
   const id = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join('-');
   if (!id) throw new Refusal(400, 'The name needs at least one English letter or digit');
+  if (S.isExample(id)) throw new Refusal(400, 'A real place can not have a name that starts with "Example"');
   return id;
 }
 
@@ -62,6 +64,8 @@ const listSite = site => ({ code: site.code, name: site.name, ...summary(site) }
 const listVillage = village => ({ id: village.id, name: village.name, ...summary(village) });
 const listRegion = region => ({ id: region.id, name: region.name, mapPosition: region.mapPosition, ...summary(region) });
 const nameOf = ({ id, name }) => ({ id, name });
+const showRegion = region => ({ ...listRegion(region), villages: region.villages.map(listVillage) });
+const showVillage = village => ({ ...listVillage(village), region: nameOf(village.region), sites: village.sites.map(listSite) });
 
 function showFullNode({ id, node, place, position, stage, state, lastStage, lastCheckIn, reading }) {
   return {
@@ -98,6 +102,7 @@ function createHierarchy(env, options) {
       enabled: false,
       publicConfig: {},
       handle: (req, res, next) => (NEW_PATHS.test(req.path) ? res.status(404).json({ error: 'Route not found' }) : next()),
+      isExampleSite: () => false,
       isKnownRow: async () => () => true
     };
   }
@@ -108,6 +113,7 @@ function createHierarchy(env, options) {
     getAuth, readNodes, requestsPerMinute = 600, writesPerMinute = 20, structureCacheMs = 15000
   } = options;
   S.validate(file);
+  const examples = createExamples(env);
 
   // ── The structure, from the file and the table ──────
   let cached = null;
@@ -173,6 +179,22 @@ function createHierarchy(env, options) {
 
   const router = express.Router();
 
+  // ── Example places ──────────────────────────────────
+  // They have their own routes, so that no real answer, count or stage can include one
+  const seesExamples = req => examples.enabled && FULL_VIEW.includes(req.user.role);
+  const readingExamples = [noStore, signedIn, (req, res, next) => next(seesExamples(req) ? undefined : notFound())];
+  const sendExamples = (path, show) => router.get(`/examples${path}`, perVisitor, readingExamples, run(async (req, res) => {
+    res.json(markExamples(show(examples.getTree(Date.now()), req)));
+  }));
+  const refuseExample = (req, id) => {
+    if (S.isExample(id) && seesExamples(req)) throw new Refusal(403, 'Example only. This place is made up, so nothing can be saved for it.', { exampleOnly: true });
+  };
+
+  sendExamples('/regions', ({ regions }) => regions.map(listRegion));
+  sendExamples('/regions/:id', ({ regions }, req) => showRegion(pick(new Map(regions.map(item => [item.id, item])), req.params.id, true)));
+  sendExamples('/villages/:id', ({ villages }, req) => showVillage(pick(villages, req.params.id, true)));
+  sendExamples('/sites/:code', ({ sites }, req) => showSite(pick(sites, req.params.code, true), req.user.role));
+
   // ── Public: regions only ────────────────────────────
   router.get('/public/regions', perVisitor, noStore, run(async (req, res) => {
     const { regions } = await getTree(false);
@@ -190,12 +212,12 @@ function createHierarchy(env, options) {
 
   router.get('/regions/:id', perVisitor, reading(EVERYONE), run(async (req, res) => {
     const region = pick(new Map((await getTree(false)).regions.map(item => [item.id, item])), req.params.id, maySeeAll(req));
-    res.json({ ...listRegion(region), villages: region.villages.map(listVillage) });
+    res.json(showRegion(region));
   }));
 
   router.get('/villages/:id', perVisitor, reading(EVERYONE), run(async (req, res) => {
     const village = pick((await getTree(false)).villages, req.params.id, maySeeAll(req));
-    res.json({ ...listVillage(village), region: nameOf(village.region), sites: village.sites.map(listSite) });
+    res.json(showVillage(village));
   }));
 
   // Every site in one list, for the phone page of responders
@@ -216,6 +238,7 @@ function createHierarchy(env, options) {
   }));
 
   router.post('/sites/:code/responses', perVisitor, writing([...ALL_SITES, 'landowner']), run(async (req, res) => {
+    refuseExample(req, req.params.code);
     const { code } = await findSite(req);
     const { state, note = '' } = readBody(req.body, [
       ['state', item => STATES.includes(item), `Choose one of: ${STATES.join(', ')}`],
@@ -249,6 +272,7 @@ function createHierarchy(env, options) {
   }));
 
   router.post('/nodes/:site/:node/position', perVisitor, writing(['admin', 'installer']), run(async (req, res) => {
+    refuseExample(req, req.params.site);
     const { site, node } = findNode(await readStructure(), req.params);
     const { confirm, ...position } = readBody(req.body, [
       ['lat', S.isLat, 'Latitude must be a number from 5 to 10.5, which covers Sri Lanka'],
@@ -304,6 +328,7 @@ function createHierarchy(env, options) {
 
   router.post('/admin/villages', perVisitor, writing(['admin']), run(async (req, res) => {
     const { name, regionId } = readBody(req.body, [NAME_RULE, ['regionId', isText, 'Choose the region of this village']]);
+    refuseExample(req, regionId);
     const id = makeId(name);
     const { regions, villages } = await readStructure();
     if (!regions.some(region => region.id === regionId)) throw new Refusal(400, 'Choose a region that exists');
@@ -312,8 +337,9 @@ function createHierarchy(env, options) {
 
   router.post('/admin/sites', perVisitor, writing(['admin']), run(async (req, res) => {
     const item = readBody(req.body, [
-      NAME_RULE, ['code', S.isCode, 'The site code is 2 to 4 capital letters or digits, and not TEST or OLD'], ['villageId', isText, 'Choose the village of this site']
+      NAME_RULE, ['code', S.isCode, 'The site code is 2 to 4 capital letters or digits. It can not be TEST or OLD, or start with X, which is for examples'], ['villageId', isText, 'Choose the village of this site']
     ]);
+    refuseExample(req, item.villageId);
     const { villages, sites } = await readStructure();
     if (!villages.has(item.villageId)) throw new Refusal(400, 'Choose a village that exists');
     await add(req, res, { exists: sites.has(item.code), item, store: store.addSite, conflict: 'There is already a site with this code', answer: { ...item, note: SITE_NOTE } });
@@ -324,6 +350,7 @@ function createHierarchy(env, options) {
       ['site', isText, 'Choose the site of this node'], ['node', S.isNode, `The node number is from 1 to ${S.MAX_NODE}`],
       ['place', S.isName, 'Give a plain place name of 2 to 60 letters or digits']
     ]);
+    refuseExample(req, item.site);
     const site = (await readStructure()).sites.get(item.site);
     if (!site) throw new Refusal(400, 'Choose a site that exists');
     await add(req, res, {
@@ -347,6 +374,8 @@ function createHierarchy(env, options) {
     enabled: true,
     publicConfig: { hierarchyEnabled: true },
     handle: router,
+    // Rows in the sheet with the code of an example are ignored for everyone, also while examples are off
+    isExampleSite: S.isExample,
     // For the older routes: rows of a site code that nobody assigned are for admins only. Rows without a code stay.
     async isKnownRow(getSiteId) {
       const { sites } = await getStructure();

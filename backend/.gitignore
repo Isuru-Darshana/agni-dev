@@ -1,3 +1,5 @@
 *.json
 # The regions, villages, sites and nodes. Part of the app, not a key file
 !structure.json
+# Made-up places
+!example-sites.json

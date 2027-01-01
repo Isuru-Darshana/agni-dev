@@ -58,8 +58,9 @@ module "ecs" {
   )
 
   structure_settings = {
-    HIERARCHY_ENABLED = tostring(var.hierarchy_enabled)
-    STRUCTURE_TABLE   = module.structure.table_name
+    HIERARCHY_ENABLED     = tostring(var.hierarchy_enabled)
+    EXAMPLE_SITES_ENABLED = tostring(var.example_sites_enabled)
+    STRUCTURE_TABLE       = module.structure.table_name
   }
 }
 

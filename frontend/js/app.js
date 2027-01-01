@@ -58,7 +58,10 @@ async function setUpPlaces() {
         if (!response.ok) throw new Error(`Backend answered ${response.status}`);
         (await response.json()).forEach(({ code, nodes: numbers }) => S.SETTINGS.EXPECTED_BY_SITE.set(code, numbers));
     }
+    // 404 means that they are switched off in the backend, or not for this account
+    const hasExamples = full && Boolean(signIn.role) && (await signIn.fetch('/api/examples/regions')).ok;
     places = AgniPlaces.createPlaces({
+        hasExamples,
         $, el, setText, refresh, full, fetch: signIn.fetch, role: signIn.role, site: signIn.site,
         signIn: signIn.required && !signIn.signedIn ? () => signIn.start('user') : null, openAlerts: () => alerts.filter(alert => alert.open).length
     });
@@ -556,7 +559,7 @@ function renderAlertList(box, list, now) {
 // ── Start, and pause while the tab is hidden ──────────
 function choosePage() {
     const name = location.hash.slice(1);
-    const place = places && AgniRegions.findPage(name, { role: signIn.role, site: signIn.site, full: signIn.view === 'full' });
+    const place = places && AgniRegions.findPage(name, { role: signIn.role, site: signIn.site, full: signIn.view === 'full', examples: places.examples });
     if (place) places.open(place);
     page = place ? 'places' : PAGES.includes(name) ? name : 'live';
 }

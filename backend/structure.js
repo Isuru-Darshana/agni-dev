@@ -6,9 +6,12 @@ const NAME = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,'’()&/-]{1,59}$/u;
 // TEST marks bench tests and OLD marks retired rows, so neither can be a real site
 const RESERVED_CODES = ['TEST', 'OLD'];
 const MAX_NODE = 7;
+// Codes that start with X and ids that start with example- belong to the made-up places in example-sites.json
+const EXAMPLE_ID = 'example-';
+const isExample = value => typeof value === 'string' && (value.startsWith('X') || value.startsWith(EXAMPLE_ID));
 
 const isId = value => typeof value === 'string' && value.split('-').every(part => /^[a-z0-9]+$/.test(part));
-const isCode = value => typeof value === 'string' && SITE_CODE.test(value) && !RESERVED_CODES.includes(value);
+const isCode = value => typeof value === 'string' && SITE_CODE.test(value) && !RESERVED_CODES.includes(value) && !isExample(value);
 const isName = value => typeof value === 'string' && NAME.test(value);
 const isNode = value => Number.isInteger(value) && value >= 1 && value <= MAX_NODE;
 const isBetween = (value, low, high) => typeof value === 'number' && value >= low && value <= high;
@@ -20,11 +23,14 @@ const isHeight = value => isBetween(value, -150, 3000);
 const isMapPosition = value => Array.isArray(value) && value.length === 2 && isLat(value[0]) && isLon(value[1]);
 
 // ── The file ──────────────────────────────────────────
-// Throws an error that says what is wrong, so that a broken file stops the server at the start
-function validate(data) {
+// Throws an error that says what is wrong, so that a broken file stops the server at the start.
+// example is for example-sites.json, where every id and code must be one of a made-up place, and for no other file.
+function validate(data, { example = false } = {}) {
+  const file = example ? 'example-sites.json' : 'structure.json';
+  const isOwnCode = value => (example ? SITE_CODE.test(value) && isExample(value) : isCode(value));
   const seen = new Set();
   const check = (fine, message) => {
-    if (!fine) throw new Error(`structure.json: ${message}`);
+    if (!fine) throw new Error(`${file}: ${message}`);
   };
   const once = (kind, id) => {
     check(!seen.has(`${kind} ${id}`), `${kind} ${id} is there twice`);
@@ -32,6 +38,7 @@ function validate(data) {
   };
   const named = (kind, item) => {
     check(item && isId(item.id), `a ${kind} needs an id of small letters, digits and hyphens`);
+    check(isExample(item.id) === example, `the id of ${kind} ${item.id} must ${example ? '' : 'not '}start with ${EXAMPLE_ID}`);
     check(isName(item.name), `${kind} ${item.id} needs a name`);
     once(kind, item.id);
   };
@@ -45,7 +52,7 @@ function validate(data) {
       named('village', village);
       check(Array.isArray(village.sites), `village ${village.id} needs a list of sites`);
       village.sites.forEach(site => {
-        check(site && isCode(site.code), `a site in ${village.id} needs a code of 2 to 4 capital letters or digits, not TEST or OLD`);
+        check(site && isOwnCode(site.code), `a site in ${village.id} needs a code of 2 to 4 capital letters or digits, ${example ? 'and it must start with X' : 'not TEST or OLD, and not one that starts with X'}`);
         check(isName(site.name), `site ${site.code} needs a name`);
         once('site', site.code);
         check(Array.isArray(site.nodes), `site ${site.code} needs a list of nodes`);
@@ -105,7 +112,7 @@ function merge(file, additions = [], positions = []) {
   });
   // Parents first, whatever order the table gives
   [['REGION', addRegion], ['VILLAGE', addVillage], ['SITE', addSite], ['NODE', addNode]].forEach(([type, add]) =>
-    additions.filter(item => item.type === type).forEach(add));
+    additions.filter(item => item.type === type && !isExample(item.code || item.id)).forEach(add));
 
   positions.forEach(({ site: code, node, lat, lon, height }) => {
     const found = sites.has(code) && sites.get(code).nodes.find(item => item.node === node);
@@ -201,4 +208,4 @@ function distanceMetres(a, b) {
   return 2 * 6371008.8 * Math.asin(Math.sqrt(h));
 }
 
-module.exports = { validate, merge, buildTree, worstStage, distanceMetres, nodeName, isCode, isName, isNode, isLat, isLon, isHeight, isMapPosition, MAX_NODE };
+module.exports = { validate, merge, buildTree, worstStage, distanceMetres, nodeName, isCode, isName, isNode, isLat, isLon, isHeight, isMapPosition, isExample, MAX_NODE };

@@ -41,11 +41,11 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 700 passing |
+| Test Cases | 750 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
-| Branch Coverage | 98.38% |
+| Branch Coverage | 98.55% |
 
 ---
 
@@ -100,6 +100,8 @@ agni-dev/
 │   ├── hierarchy.js            # Regions, villages, sites, responses and node positions, off by default
 │   ├── structure.js            # Rules for the structure and the worst stage
 │   ├── structure.json          # The regions, villages, sites and nodes to start from
+│   ├── examples.js             # Made-up example places, off by default
+│   ├── example-sites.json      # The example places and their scripted readings
 │   ├── store.js                # DynamoDB table for what people add
 │   ├── package.json            # Dependencies and scripts
 │   ├── Dockerfile              # Multi-stage container build
@@ -108,6 +110,7 @@ agni-dev/
 │       ├── access.test.js      # Who may use which route (114 tests)
 │       ├── signin.test.js      # Dashboard sign-in and limited views (36 tests)
 │       ├── hierarchy.test.js   # Region, response and position routes for each role (274 tests)
+│       ├── examples.test.js    # Example places and what they must never touch (50 tests)
 │       ├── structure.test.js   # Structure file and worst stage (35 tests)
 │       ├── regions.test.js     # Wording, map and addresses of the region pages (60 tests)
 │       └── status.test.js      # Dashboard status rule tests (57 tests)
@@ -164,11 +167,11 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 700 test cases in 7 files
+- 750 test cases in 8 files
 - 100% statement coverage
 - 100% function coverage
 - 100% line coverage
-- 98.38% branch coverage
+- 98.55% branch coverage
 
 #### 2. Security Pipeline (`security.yml`)
 
@@ -352,6 +355,22 @@ Off by default. While `HIERARCHY_ENABLED` is not `true`, these routes return 404
 - **Organisation** in the response log comes from a Cognito group that starts with `org-`. Underscores become spaces, so `org-Fire_brigade,_Gomara` shows as "Fire brigade, Gomara".
 - **Limits:** 600 requests a minute for each visitor, 20 writes a minute for each account, and 2 KB for each request body. They count per running task.
 
+#### Example places
+
+Made-up places that show the dashboard with sites across the country, for demonstrations. Off by default. They need `EXAMPLE_SITES_ENABLED=true` as well as `HIERARCHY_ENABLED=true` and a sign-in.
+
+| Method | Endpoint | Roles |
+|--------|----------|-------|
+| GET | `/api/examples/regions`, `/regions/:id`, `/villages/:id`, `/sites/:code` | admin, primary. Everyone else gets 404, or 401 without a sign-in |
+
+- **Source:** only `backend/example-sites.json`. They never use the sheet or the table. Every item carries `example: true`.
+- **Separate routes:** the routes for real places never include them, so they can't change a stage, a count, an alert or an export.
+- **Codes:** site codes that start with `X`, and ids that start with `example-`, are kept for examples. A real site with such a code stops the server at startup. While `HIERARCHY_ENABLED` is on, sheet rows with an X code are ignored.
+- **Writing:** a response, position or addition for an example returns 403 with `exampleOnly: true`.
+- **On the dashboard:** "Show example places" on the All regions page. It is off at first and remembered in the browser.
+
+To turn them on, also set `example_sites_enabled = true` in the steps below.
+
 #### Turning it on
 
 Sign-in must be on as well. See [Turning it on](#turning-it-on) above.
@@ -442,6 +461,7 @@ File       | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
 -----------|---------|----------|---------|---------|------------------
 auth.js    |   100   |   100    |   100   |   100   |
 hierarchy.js |   100   |   100    |   100   |   100   |
+examples.js |   100   |   100    |   100   |   100   |
 server.js  |   100   |  96.62   |   100   |   100   | (short-circuit ||)
 store.js   |   100   |   100    |   100   |   100   |
 structure.js |   100   |   100    |   100   |   100   |
@@ -485,11 +505,12 @@ structure.js |   100   |   100    |   100   |   100   |
 | Structure (`structure.test.js`) | 35 | Startup checks, merging, worst stage, silence is never all clear |
 | Regions and responses (`hierarchy.test.js`) | 274 | Each role on each route, own site only, validation, 100 m check, append-only log, both switches |
 | Region pages (`regions.test.js`) | 60 | Map, wording for each level, addresses each role can open |
-| **Total** | **700** | |
+| Example places (`examples.test.js`) | 50 | Who sees them, no effect on real places, codes that start with X |
+| **Total** | **750** | |
 
 ### Coverage Strategy
 
-Coverage is for the backend files only. Branch coverage of 98.38% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
+Coverage is for the backend files only. Branch coverage of 98.55% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
 
 ---
 

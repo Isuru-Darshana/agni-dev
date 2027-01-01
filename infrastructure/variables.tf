@@ -82,6 +82,12 @@ variable "hierarchy_enabled" {
   default     = false
 }
 
+variable "example_sites_enabled" {
+  description = "Let admins and primary contacts show made-up example places. Needs hierarchy_enabled as well"
+  type        = bool
+  default     = false
+}
+
 variable "site_ids" {
   description = "Sites that landowners can be given"
   type        = set(string)

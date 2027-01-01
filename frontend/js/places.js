@@ -9,7 +9,9 @@ const AgniPlaces = (() => {
     const PHONE = window.matchMedia('(max-width: 760px)');
     const SHOWN_TO = 'Your update is shown to everyone who can see this site. It does not change the fire stage. Only the sensors do that.';
 
-    // page: { $, el, setText, fetch, role, site, refresh, contactPhone }. role is null for visitors.
+    const EXAMPLES_KEY = 'agni-show-examples';
+
+    // page: { $, el, setText, fetch, role, site, refresh, hasExamples }. role is null for visitors.
     function createPlaces(page) {
         const { $, el, setText } = page;
         const root = $('page-places');
@@ -19,6 +21,25 @@ const AgniPlaces = (() => {
         let data = null;        // { key, value } from the last load
         let sent = null;        // The response that was just sent
         let missing = false;
+        let showExamples = page.hasExamples && readChoice();
+
+        // Some browsers refuse storage. The switch then works until the page is closed.
+        function readChoice() {
+            try {
+                return localStorage.getItem(EXAMPLES_KEY) === 'on';
+            } catch {
+                return false;
+            }
+        }
+        function saveChoice(on) {
+            showExamples = on;
+            try {
+                if (on) localStorage.setItem(EXAMPLES_KEY, 'on');
+                else localStorage.removeItem(EXAMPLES_KEY);
+            } catch {
+                console.error('This browser does not remember the switch for example places');
+            }
+        }
 
         const keyOf = ({ name, id = '' }) => `${name} ${id}`;
         const link = (hash, text, more = {}) => el('a', { href: `#${hash}`, ...more }, text);
@@ -46,19 +67,23 @@ const AgniPlaces = (() => {
             }
         }
 
+        const placeUrl = (kind, id) => `/api/${R.isExample(id) ? 'examples/' : ''}${kind}/${encodeURIComponent(id)}`;
         const siteUrl = id => `/api/sites/${encodeURIComponent(id)}`;
         const loadSite = async ({ id }) => {
+            if (R.isExample(id)) return { site: await get(placeUrl('sites', id)), responses: [] };
             const [site, responses] = await Promise.all([get(siteUrl(id)), get(`${siteUrl(id)}/responses`)]);
             return { site, responses };
         };
         const loaders = {
             async regions() {
                 if (!page.role) return { regions: await get('/api/public/regions') };
-                const [{ regions }, sites] = await Promise.all([get('/api/regions'), page.role === 'secondary' ? get('/api/sites') : []]);
-                return { regions, sites };
+                const [{ regions }, sites, examples] = await Promise.all([
+                    get('/api/regions'), page.role === 'secondary' ? get('/api/sites') : [], showExamples ? get('/api/examples/regions') : []
+                ]);
+                return { regions, sites, examples };
             },
-            region: ({ id }) => get(`/api/regions/${encodeURIComponent(id)}`),
-            village: ({ id }) => get(`/api/villages/${encodeURIComponent(id)}`),
+            region: ({ id }) => get(placeUrl('regions', id)),
+            village: ({ id }) => get(placeUrl('villages', id)),
             site: loadSite, update: loadSite, sent: loadSite,
             async updates() {
                 const sites = page.role === 'landowner' ? [await get(siteUrl(page.site))] : await get('/api/sites');
@@ -77,6 +102,9 @@ const AgniPlaces = (() => {
             return el('div', {}, el('h2', {}, text), el('p', { class: 'sub' }, note));
         }
 
+        const exampleTag = () => el('span', { class: 'example-tag' }, 'Example');
+        const exampleBanner = () => el('p', { class: 'example-note' }, 'Example places are made up.');
+
         function svg(tag, attributes, ...children) {
             const node = document.createElementNS(SVG, tag);
             Object.entries(attributes).forEach(([name, value]) => node.setAttribute(name, value));
@@ -91,10 +119,10 @@ const AgniPlaces = (() => {
                 svg('path', { class: 'near', d: 'M0 110Q80 102 165 111Q235 88 300 94L400 92V120H0Z' }));
         }
 
-        function card({ name, tag, stage, text, facts, href, open }) {
+        function card({ name, tag, stage, text, facts, href, open, example }) {
             return el('article', { class: 'card', 'data-theme': R.themeOf(stage) }, drawHills(),
                 el('div', { class: 'card-body' },
-                    el('div', { class: 'card-head' }, el('h3', {}, name), el('span', {}, tag)), stageTag(stage), el('p', {}, text),
+                    el('div', { class: 'card-head' }, el('h3', {}, name), el('span', {}, tag)), ...(example ? [exampleTag()] : []), stageTag(stage), el('p', {}, text),
                     el('dl', {}, ...facts.map(([label, value]) => el('div', {}, el('dt', {}, label), el('dd', {}, value)))),
                     link(href, open, { class: 'button', 'aria-label': `${open}: ${name}` })));
         }
@@ -103,10 +131,10 @@ const AgniPlaces = (() => {
         function drawMap(regions) {
             const opens = Boolean(page.role);
             const { dots, unplaced } = R.layoutMap(R.sortByStage(regions));
-            const label = region => [el('b', {}, region.name), el('small', {}, R.STAGES[region.stage].name)];
+            const label = region => [el('b', {}, region.name), el('small', {}, R.STAGES[region.stage].name), ...(region.example ? [exampleTag()] : [])];
             const island = svg('svg', { viewBox: `0 0 ${R.MAP.width} ${R.MAP.height}`, 'aria-hidden': 'true' }, svg('path', { d: R.LK_PATH }));
             const marks = dots.map(({ region, left, top, side }) => {
-                const attributes = { class: `mark ${side}`, 'data-stage': R.STAGES[region.stage].key };
+                const attributes = { class: `mark ${side}${region.example ? ' example' : ''}`, 'data-stage': R.STAGES[region.stage].key };
                 const mark = opens ? el('button', { ...attributes, type: 'button' }, el('i'), el('span', {}, ...label(region))) : el('div', attributes, el('i'), el('span', {}, ...label(region)));
                 mark.style.left = `${left * 100}%`;
                 mark.style.top = `${top * 100}%`;
@@ -128,6 +156,14 @@ const AgniPlaces = (() => {
                     const intro = page.role ? 'Worst first. A region with a site that stops reporting is never shown as all clear.' : 'Visitors see the general picture of each region.';
                     const box = el('div');
                     const list = el('div', { class: 'phone-only stack-small' });
+                    const note = exampleBanner();
+                    const choice = el('input', { type: 'checkbox', role: 'switch' });
+                    choice.checked = showExamples;
+                    choice.addEventListener('change', () => {
+                        saveChoice(choice.checked);
+                        page.refresh();
+                    });
+                    if (page.hasExamples) root.append(el('label', { class: 'example-switch' }, choice, 'Show example places'), note);
                     root.append(
                         el('div', { class: page.role === 'secondary' ? 'wide-only' : 'phone-tight' }, el('div', { class: page.role ? '' : 'wide-only' }, title(page.role ? 'Your regions' : 'Regions', intro)),
                             el('section', { class: 'panel where' }, el('h3', {}, 'Where'),
@@ -137,8 +173,9 @@ const AgniPlaces = (() => {
                         ...(!page.role && page.signIn ? [el('button', { class: 'button plain', type: 'button' }, 'Officials and landowners sign in')] : []));
                     const signIn = root.querySelector('button.plain');
                     if (signIn) signIn.addEventListener('click', page.signIn);
-                    return ({ regions, sites }) => {
-                        box.replaceChildren(...drawMap(regions));
+                    return ({ regions, sites, examples = [] }) => {
+                        note.hidden = !examples.length;
+                        box.replaceChildren(...drawMap([...regions, ...examples]));
                         if (page.role === 'secondary') list.replaceChildren(...listSites(sites));
                     };
                 }
@@ -154,7 +191,7 @@ const AgniPlaces = (() => {
                     return region => {
                         setText(heading.firstChild, `Villages in ${region.name}`);
                         cards.replaceChildren(...R.sortByStage(region.villages).map(village => card({
-                            name: village.name, tag: 'Village', stage: village.stage, text: R.describeWorst(village.worst, isFull), href: `village/${village.id}`, open: 'Open village',
+                            name: village.name, example: village.example, tag: 'Village', stage: village.stage, text: R.describeWorst(village.worst, isFull), href: `village/${village.id}`, open: 'Open village',
                             facts: [['Sites', String(village.counts.sites)], ['Sites reporting', `${village.counts.sitesReporting} of ${village.counts.sites}`], ['Last check-in', checkIn(village.lastCheckIn)]]
                         })));
                     };
@@ -171,7 +208,7 @@ const AgniPlaces = (() => {
                     return village => {
                         setText(heading.firstChild, `Sites in ${village.name}`);
                         cards.replaceChildren(...R.sortByStage(village.sites).map(site => card({
-                            name: site.name, tag: site.code, stage: site.stage, text: R.describeWorst(site.worst, isFull), href: `site/${site.code}`, open: 'Open site',
+                            name: site.name, example: site.example, tag: site.code, stage: site.stage, text: R.describeWorst(site.worst, isFull), href: `site/${site.code}`, open: 'Open site',
                             facts: [[isFull ? 'Nodes checking in' : 'Locations checking in', `${site.counts.nodesReporting} of ${site.counts.nodes}`], ['Last check-in', checkIn(site.lastCheckIn)]]
                         })));
                     };
@@ -191,14 +228,15 @@ const AgniPlaces = (() => {
                     const spots = el('div');
                     const log = el('ol', { class: 'log' });
                     const last = el('div', { class: 'panel' });
-                    const form = responseForm(route.id);
+                    const example = R.isExample(route.id);
+                    const form = example ? null : responseForm(route.id);
                     root.append(el('div', { class: 'columns' },
                         el('div', { class: 'stack' },
                             el('section', {}, heading, el('h2', { class: 'phone-only' }, isFull ? 'Nodes' : 'Locations'),
                                 el('p', { class: 'sub wide-only' }, isFull ? 'Newest reading of each node.' : 'Status only. Exact readings are not shown to this role.'), spots),
-                            el('section', { class: owner ? '' : 'wide-only' }, el('h2', {}, owner ? 'Tell the responders' : 'Response'), form),
+                            ...(example ? [el('p', { class: 'sub' }, 'Updates and node positions can’t be saved for an example.')] : [el('section', { class: owner ? '' : 'wide-only' }, el('h2', {}, owner ? 'Tell the responders' : 'Response'), form),
                             ...(owner ? [] : [el('section', { class: 'phone-only' }, el('h2', {}, 'Latest response'), last, link(`site/${route.id}/update`, 'Post an update', { class: 'button' }))]),
-                            el('section', { class: 'wide-only' }, el('h2', {}, 'Updates at this site'), log)),
+                            el('section', { class: 'wide-only' }, el('h2', {}, 'Updates at this site'), log)])),
                         stageGuide()));
                     return ({ site, responses }) => {
                         setText(heading, site.name);
@@ -291,7 +329,7 @@ const AgniPlaces = (() => {
                         `${number(values.windMs, ' m/s', 1)}, gust ${number(values.windGustMs, ' m/s', 1)}`] : []),
                     ...(hasMap ? [spot.mapUrl ? el('a', { href: spot.mapUrl, target: '_blank', rel: 'noopener noreferrer', class: 'maps', 'aria-label': `Open ${R.spotName(site, spot)} in Google Maps` }, 'Open in Google Maps') : 'Position not recorded yet'] : [])
                 ];
-                return el('tr', {}, el('th', { scope: 'row' }, R.spotName(site, spot), el('small', {}, spot.place || 'No place name yet')), ...cells.map((cell, i) => el('td', { 'data-label': head[i + 1] }, cell)));
+                return el('tr', {}, el('th', { scope: 'row' }, R.spotName(site, spot), el('small', {}, spot.place || 'No place name yet'), ...(spot.example ? [exampleTag()] : [])), ...cells.map((cell, i) => el('td', { 'data-label': head[i + 1] }, cell)));
             });
             if (!rows.length) return el('p', {}, 'No nodes here yet.');
             return el('div', { class: 'panel spots' }, el('table', { class: full ? 'full' : '' }, el('thead', {}, el('tr', {}, ...head.map(name => el('th', { scope: 'col' }, name)))), el('tbody', {}, ...rows)));
@@ -551,6 +589,7 @@ const AgniPlaces = (() => {
         return {
             get loaded() { return Boolean(data) && data.key === keyOf(route); },
             get missing() { return missing; },
+            get examples() { return showExamples; },
             renderMenu,
 
             open(next) {
@@ -579,9 +618,11 @@ const AgniPlaces = (() => {
                 if (missing) return { theme: 'lost', urgent: false, headline: 'This page does not exist', detail: 'It may have another name now, or your account can’t see it.', crumbs: [[page.role === 'landowner' ? 'site' : 'regions', 'Back to the start']] };
                 if (!ready) return null;
                 const view = views[route.name];
+                const example = Boolean(route.id) && R.isExample(route.id);
                 if (!shown || shown.key !== data.key) {
                     root.replaceChildren();
                     shown = { key: data.key, update: view.build() };
+                    if (example) root.prepend(exampleBanner());
                 }
                 if (shown.value !== data.value) {
                     shown.value = data.value;
@@ -591,7 +632,7 @@ const AgniPlaces = (() => {
                     shown.update(data.value);
                     if (at >= 0 && marks()[at]) marks()[at].focus();
                 }
-                return { urgent: false, crumbs: view.crumbs ? view.crumbs(data.value) : [], ...view.head(data.value) };
+                return { urgent: false, crumbs: view.crumbs ? view.crumbs(data.value) : [], ...R.markHeading(view.head(data.value), example) };
             }
         };
     }

@@ -40,11 +40,18 @@ const AgniRegions = (() => {
         return {
             dots: placed.map(({ region, point }) => ({
                 region, ...project(region.mapPosition),
-                side: placed.some(other => other.point.x > point.x && Math.abs(other.point.y - point.y) < 34 && other.point.x - point.x < 90) ? 'left' : 'right'
+                // Near the east coast there is no room on the right
+                side: toPoint(region.mapPosition).x > MAP.width * 0.6 || placed.some(other => other.point.x > point.x && Math.abs(other.point.y - point.y) < 34 && other.point.x - point.x < 90) ? 'left' : 'right'
             })),
             unplaced: regions.filter(region => !region.mapPosition)
         };
     }
+
+    // ── Example places ────────────────────────────────
+    // The backend keeps codes with X and ids with example- for made-up places
+    const isExample = id => id.startsWith('X') || id.startsWith('example-');
+    // A heading is what people photograph and quote, so it must not read like a real warning
+    const markHeading = (text, example) => (example ? { ...text, urgent: false, headline: `Example: ${text.headline}` } : text);
 
     // ── Regions, villages and sites in a list ─────────
     const nodeName = (site, node) => `${site}-${String(node).padStart(2, '0')}`;
@@ -146,7 +153,8 @@ const AgniRegions = (() => {
 
     // Returns { name, id } for an address below #, or null when one of the older pages handles it.
     // An address that the account can't use opens its own first page.
-    function findPage(hash, { role, site, full }) {
+    // examples: whether example places are being shown. They have no page for updates.
+    function findPage(hash, { role, site, full, examples = false }) {
         if (hash === 'about' || (full && ['live', 'history', 'alerts'].includes(hash))) return null;
         const [name, id, step] = hash.split('/');
         const fine = Object.hasOwn(PAGES, name) && PAGES[name].includes(role);
@@ -155,11 +163,12 @@ const AgniRegions = (() => {
         if (role === 'landowner' && name !== 'updates') return { name: name === 'site' && id === site ? sub : 'site', id: site };
         if (role === 'installer') return { name: 'positions' };
         if (!fine || (needsId && !/^[A-Za-z0-9-]+$/.test(id || ''))) return { name: 'regions' };
+        if (needsId && isExample(id)) return examples ? { name, id } : { name: 'regions' };
         return needsId ? { name: name === 'site' ? sub : name, id } : { name };
     }
 
     return {
-        MAP, LK_PATH, STAGES, STATES, project, layoutMap, themeOf, needsLook, sortByStage, describeWorst, describeList, describePublicRegions,
+        MAP, LK_PATH, STAGES, STATES, isExample, markHeading, project, layoutMap, themeOf, needsLook, sortByStage, describeWorst, describeList, describePublicRegions,
         isFull, spotsOf, spotName, nodeName, describeSite, statesFor, describeResponse, describeHelp, describePosition, toNumber, findPage, clock
     };
 })();

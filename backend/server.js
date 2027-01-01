@@ -175,9 +175,9 @@ function getSiteId(row) {
   return String(getVal(row, 'Site ID')).trim().toUpperCase() || null;
 }
 
-// ── Helper: Read a tab without the bench test rows ────
+// ── Helper: Read a tab without the bench test and example rows ────
 async function readRowsWithoutTests(index, includeTest) {
-  const rows = await readRows(index);
+  const rows = (await readRows(index)).filter(row => !hierarchy.isExampleSite(getSiteId(row)));
   return includeTest ? rows : rows.filter(row => getSiteId(row) !== TEST_SITE);
 }
 
