@@ -43,6 +43,11 @@ module "ecs" {
   secret_arn          = module.secrets.secret_arn
   target_group_arn    = module.alb.target_group_arn
   alb_sg_id           = module.alb.security_group_id
+
+  auth_settings = merge(
+    { AUTH_ENABLED = tostring(var.auth_enabled) },
+    module.cognito.backend_settings
+  )
 }
 
 module "s3" {
@@ -58,4 +63,13 @@ module "cloudfront" {
   environment         = var.environment
   s3_website_endpoint = module.s3.website_endpoint
   alb_dns_name        = module.alb.dns_name
+}
+
+module "cognito" {
+  source       = "./modules/cognito"
+  project_name = var.project_name
+  environment  = var.environment
+  aws_region   = var.aws_region
+  site_url     = "https://${module.cloudfront.domain_name}"
+  site_ids     = var.site_ids
 }

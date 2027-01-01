@@ -240,6 +240,52 @@ const AgniStatus = (() => {
         };
     }
 
+    // ── Limited views ─────────────────────────────────
+    // For visitors: sites is [{ name, stage, lastUpdated }]. The worst site leads, and silence counts as worse than quiet.
+    function describePublic(sites, now) {
+        if (!sites.length) return { theme: 'lost', urgent: false, headline: 'No readings yet', detail: 'No site has reported yet.' };
+        const rank = ({ stage }) => (stage === 'UNKNOWN' ? 0.5 : STAGES[stage].level);
+        const site = sites.reduce((a, b) => (rank(b) > rank(a) ? b : a));
+        const [theme, headline] = {
+            UNKNOWN: ['lost', `No current readings from ${site.name}`], RAIN: ['quiet', `Rain at ${site.name}, no sign of fire`],
+            NORMAL: ['quiet', `No sign of fire at ${site.name}`], ALERT: ['watch', `Something to watch at ${site.name}`],
+            ELEVATED: ['fire', `Warning signs at ${site.name}`], CRITICAL: ['fire', `Possible fire at ${site.name}`]
+        }[site.stage];
+        const detail = site.lastUpdated ? `Last updated at ${formatTime(Date.parse(site.lastUpdated), now)}.` : 'No reading has arrived yet.';
+        return { theme, urgent: rank(site) >= 2, headline, detail };
+    }
+
+    const labelStatusNode = (node, nodes) => `${node.nodeId}${new Set(nodes.map(n => n.siteId)).size > 1 ? ` (${node.siteId})` : ''}`;
+
+    // For secondary contacts and landowners: nodes is [{ siteId, nodeId, stage, online }], without times or readings
+    function describeStatusLevel(nodes) {
+        if (!nodes.length) return { theme: 'lost', urgent: false, headline: 'No nodes to show yet', detail: 'No node has reported for your account.' };
+        const level = node => (node.stage === 'UNKNOWN' ? 0 : STAGES[node.stage].level);
+        const silent = nodes.filter(node => !node.online);
+        const worst = list => list.reduce((a, b) => (!a || level(b) > level(a) ? b : a), null);
+        const top = worst(nodes.filter(node => node.online));
+        const lost = worst(silent);
+        const name = node => `Node ${labelStatusNode(node, nodes)}`;
+        if (lost && level(lost) >= 2 && level(lost) >= (top ? level(top) : 0)) {
+            return { theme: 'fire', urgent: true, headline: `${name(lost)} is silent, and was last at ${STAGES[lost.stage].name}`, detail: 'The fire may have reached it. Contact the person in charge of the site.' };
+        }
+        if (top && level(top) > 0) {
+            const [theme, text, detail] = {
+                1: ['watch', 'Something to watch near', 'It may be nothing, but keep an eye on it.'],
+                2: ['fire', 'Warning signs near', 'Contact the person in charge of the site.'],
+                3: ['fire', 'Possible fire near', 'Contact the person in charge of the site now.']
+            }[level(top)];
+            return { theme, urgent: level(top) >= 2, headline: `${text} ${name(top)}`, detail };
+        }
+        if (silent.length) {
+            return {
+                theme: 'lost', urgent: false, detail: 'That part of the site is not being watched.',
+                headline: silent.length === 1 ? `${name(lost)} is silent` : `${silent.length} nodes are silent`
+            };
+        }
+        return { theme: 'quiet', urgent: false, headline: 'All quiet at the site', detail: 'Every node is online and the fire risk is low.' };
+    }
+
     // Plain-language log of what changed, newest first
     function listEvents(rows, now) {
         const events = [];
@@ -461,6 +507,7 @@ const AgniStatus = (() => {
 
     return {
         SETTINGS, STAGES, MINUTE, DAY, prepare, merge, stageOf, offlineAfter, buildNodes, describeSite, describeSiteRisk, sortByRisk, siteFigures, describeWind,
+        describePublic, describeStatusLevel,
         listEvents, listAlerts, dailySummary, startOfDay, describeReadings, describeEquipment, toCsv, formatCharge, isLow, formatTime, formatAge, formatDuration
     };
 })();

@@ -28,6 +28,7 @@ let refreshing = false;
 let lastRefresh = 0;
 let loadedDays = 0;
 let timer = null;
+let limitedItems = null;
 
 let page = 'live';
 let view = 'all';
@@ -40,6 +41,12 @@ if (AgniDemo) {
     CONFIG.REFRESH_MS = AgniDemo.REFRESH_MS;
     $('demoBanner').hidden = false;
 }
+
+// Demo data is made up, so it never needs a sign-in
+const signIn = AgniDemo ? { view: 'full', required: false, ready: async () => {} } : AgniSignIn.createSignIn({
+    location, history, session: sessionStorage, now: () => Date.now(), fetch: (url, options) => fetch(url.startsWith('/') ? CONFIG.BACKEND_URL + url : url, options)
+});
+const isLimited = () => !['loading', 'full'].includes(signIn.view);
 
 // ── Building elements ─────────────────────────────────
 function el(tag, attributes = {}, ...children) {
@@ -114,26 +121,44 @@ async function refresh() {
     const wasLoaded = loaded;
     const before = new Map(nodes.map(node => [node.key, node.reading ? node.reading.time : 0]));
     try {
-        const fresh = S.prepare(await fetchRows(since));
-        rows = S.merge(all ? [] : rows, fresh, now - days * S.DAY);
-        loadedDays = days;
+        await signIn.ready();
+        if (isLimited()) {
+            limitedItems = await fetchLimited();
+        } else {
+            const fresh = S.prepare(await fetchRows(since));
+            rows = S.merge(all ? [] : rows, fresh, now - days * S.DAY);
+            loadedDays = days;
+        }
         loaded = true;
         failed = false;
         lastRefresh = Date.now();
     } catch (error) {
         console.error('Could not refresh the readings:', error);
         failed = true;
+        if (loaded && signIn.view === 'loading') {
+            // The session ended. Starting over leaves nothing on the page that it was allowed to see.
+            location.reload();
+            return;
+        }
     } finally {
         refreshing = false;
     }
     render();
     if (wasLoaded && !failed) nodes.filter(node => node.online && node.reading.time > (before.get(node.key) || 0)).forEach(node => AgniScene.signal(node.key));
-    if (!failed && daysNeeded() > loadedDays) refresh(); // A longer period was chosen while this was loading
+    if (loaded && !failed && !isLimited() && daysNeeded() > loadedDays) refresh(); // A longer period was chosen while this was loading
+}
+
+async function fetchLimited() {
+    if (signIn.view !== 'public' && signIn.view !== 'status') return [];
+    const response = await signIn.fetch(signIn.view === 'public' ? '/api/public/status' : '/api/status');
+    if (!response.ok) throw new Error(`Backend answered ${response.status}`);
+    const body = await response.json();
+    return signIn.view === 'public' ? body.sites : body;
 }
 
 async function fetchRows(since) {
     if (AgniDemo) return AgniDemo.fetchRows(since);
-    const response = await fetch(`${CONFIG.BACKEND_URL}/api/sensor-data?view=dashboard&since=${encodeURIComponent(new Date(since).toISOString())}`);
+    const response = await signIn.fetch(`/api/sensor-data?view=dashboard&since=${encodeURIComponent(new Date(since).toISOString())}`);
     if (!response.ok) throw new Error(`Backend answered ${response.status}`);
     return response.json();
 }
@@ -141,6 +166,11 @@ async function fetchRows(since) {
 // ── Every page ────────────────────────────────────────
 function render() {
     const now = Date.now();
+    renderAccount();
+    if (isLimited() && limitedItems) {
+        renderLimited(now);
+        return;
+    }
     nodes = S.buildNodes(rows, now);
     alerts = loaded ? S.listAlerts(rows, nodes, now, now - 7 * S.DAY) : [];
     site = describe(now);
@@ -161,6 +191,64 @@ function render() {
     renderHeading(now, open);
     AgniScene.update({ nodes: loaded ? nodes : [], page, loaded });
     if (loaded) ({ live: renderLive, history: renderHistory, alerts: renderAlerts, about: () => {} })[page](now);
+    tick();
+}
+
+function renderAccount() {
+    const limited = isLimited();
+    $('account').hidden = !signIn.required || signIn.view === 'loading';
+    $('signIn').hidden = $('signInAdmin').hidden = signIn.signedIn;
+    $('signOut').hidden = !signIn.signedIn;
+    $('page-limited').hidden = !limited || page === 'about';
+    document.querySelectorAll('.nav nav a[href="#history"], .nav nav a[href="#alerts"]').forEach(link => { link.hidden = limited; });
+}
+
+// Visitors, secondary contacts, landowners and installers. They never get readings, so there is nothing else to show.
+function renderLimited(now) {
+    const about = page === 'about';
+    site = {
+        public: () => S.describePublic(limitedItems, now),
+        status: () => S.describeStatusLevel(limitedItems),
+        installer: () => ({ theme: 'quiet', urgent: false, headline: 'You’re signed in', detail: 'There is nothing here for installers yet.' }),
+        none: () => ({ theme: 'lost', urgent: false, headline: 'Your account has no access yet', detail: 'Ask an administrator to give it a role.' })
+    }[signIn.view]();
+    if (isStale(now) && !site.urgent) {
+        site = { ...site, theme: 'lost', headline: 'This page is out of date', detail: `It hasn’t been updated since ${S.formatTime(lastRefresh, now)}. It keeps trying by itself.` };
+    }
+    document.body.dataset.theme = site.theme;
+    document.body.dataset.page = about ? 'about' : 'live';
+    PAGES.forEach(name => { $(`page-${name}`).hidden = !(about && name === 'about'); });
+    document.querySelectorAll('.nav nav a').forEach(link => {
+        if (link.hash === (about ? '#about' : '#live')) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+    });
+    ['alertCount', 'callContact', 'toLive', 'notice'].forEach(id => { $(id).hidden = true; });
+    setText('headline', about ? 'About the project' : site.headline);
+    setText('detail', about ? 'Early warning of wildfire for campsites, villas and other places next to the forest.' : site.detail);
+    document.title = `${about ? 'About the project' : site.headline} | Agni Guard`;
+    AgniScene.update({ nodes: [], page, loaded: false });
+
+    const stageName = stage => (stage === 'UNKNOWN' ? 'Unknown' : S.STAGES[stage].name);
+    const table = {
+        public: () => ({
+            title: 'Sites', note: 'Sign in to see more.', head: ['Site', 'Stage', 'Last updated'],
+            items: limitedItems.map(item => ({ key: item.stage === 'UNKNOWN' ? 'offline' : item.stage.toLowerCase(), cells: [item.name, stageName(item.stage), item.lastUpdated ? S.formatTime(Date.parse(item.lastUpdated), now) : '–'] }))
+        }),
+        status: () => ({
+            title: 'Every node', note: 'For a silent node, the stage is the last one it reported.', head: ['Node', 'Site', 'Stage', 'State'],
+            items: limitedItems.map(item => ({ key: item.online ? item.stage.toLowerCase() : 'offline', cells: [`Node ${item.nodeId}`, item.siteId, stageName(item.stage), item.online ? 'Online' : 'Silent'] }))
+        })
+    }[signIn.view];
+    if (table && !about) {
+        const { title, note, head, items } = table();
+        setText('limitedTitle', title);
+        setText('limitedNote', note);
+        $('limitedHead').replaceChildren(...head.map(name => el('th', { scope: 'col' }, name)));
+        $('limitedRows').replaceChildren(...items.map(({ key, cells: [name, ...rest] }) =>
+            el('tr', { 'data-stage': key }, el('th', { scope: 'row' }, el('i', { class: 'dot' }), name), ...rest.map(text => el('td', {}, text)))));
+    } else {
+        $('page-limited').hidden = true;
+    }
     tick();
 }
 
@@ -396,7 +484,7 @@ function openPage() {
     page = PAGES.includes(name) ? name : 'live';
     window.scrollTo(0, 0);
     render();
-    if (loaded && daysNeeded() > loadedDays) refresh();
+    if (loaded && !isLimited() && daysNeeded() > loadedDays) refresh();
 }
 
 let ticker = null;
@@ -416,6 +504,9 @@ function stop() {
 
 AgniScene.onChoose = openNode;
 $('download').addEventListener('click', downloadCsv);
+$('signIn').addEventListener('click', () => signIn.start('user'));
+$('signInAdmin').addEventListener('click', () => signIn.start('admin'));
+$('signOut').addEventListener('click', () => signIn.end());
 window.addEventListener('hashchange', openPage);
 window.addEventListener('resize', render);
 document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));

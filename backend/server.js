@@ -6,6 +6,7 @@ const { JWT } = require('google-auth-library');
 const cors = require('cors');
 const WebSocket = require('ws');
 require('dotenv').config();
+const { createAuth } = require('./auth');
 
 const app = express();
 app.disable('x-powered-by');
@@ -23,6 +24,21 @@ const ALERTS = 3;
 // Bench tests write their rows with this Site ID. Rows without a Site ID belong to the unknown site.
 const TEST_SITE = 'TEST';
 const UNKNOWN_SITE = 'UNKNOWN';
+
+// What visitors who are not signed in may read. Never the name of a village, property or resort.
+const PUBLIC_SITE_NAMES = new Map([['KN', 'Knuckles Range']]);
+const OTHER_SITE_NAME = 'Agni Guard site';
+
+// Who may use each route below /api when AUTH_ENABLED is true. A route that is not listed is closed.
+const ACCESS = new Map([
+  ['/sensor-data', ['admin', 'primary']],
+  ['/sensor-data/latest', ['admin', 'primary']],
+  ['/aggregate', ['admin', 'primary']],
+  ['/alerts', ['admin', 'primary']],
+  ['/status', ['admin', 'primary', 'secondary', 'landowner']],
+  ['/me', ['admin', 'primary', 'secondary', 'landowner', 'installer']]
+]);
+let auth = createAuth(process.env, ACCESS);
 
 // Shown to visitors instead of the real error, which can name the Google project. The log has the details.
 const READ_ERROR = 'Could not read the sensor data';
@@ -300,9 +316,10 @@ function latestRows(rows, keys) {
   return new Set(latest.values());
 }
 
-// ── Helper: Site summary from the latest row of each node
+// ── Helper: State of each node, from its latest row ───
 const MINUTE = 60 * 1000;
-const WEEK = 7 * 24 * 60 * MINUTE;
+const DAY = 24 * 60 * MINUTE;
+const WEEK = 7 * DAY;
 const MAX_NODE_ID = 7; // Before Site IDs, bench tests used node 99
 const STAGE_LEVELS = new Map([['RAIN', 0], ['NORMAL', 0], ['ALERT', 1], ['ELEVATED', 2], ['CRITICAL', 3]]);
 
@@ -312,9 +329,11 @@ function stageOf({ stageName, riskScore }) {
   return riskScore >= 75 ? 'CRITICAL' : riskScore >= 50 ? 'ELEVATED' : riskScore >= 25 ? 'ALERT' : 'NORMAL';
 }
 
-// Returns null when there are no usable rows. A node counts if it has a row within
-// a week of the newest one, so nodes that were removed do not stay offline forever.
-function summarise(allRows, isInRange) {
+const everyRow = () => true;
+
+// Returns { site, nodeId, online, reading, stage } for each node, sorted. Reading is the last one it sent, or null.
+// A node counts if it has a row within a week of the newest one, so removed nodes do not stay offline forever.
+function findNodes(allRows, isInRange) {
   const timeOf = row => parseTimestamp(getVal(row, 'Timestamp'));
   const rows = allRows.filter(row => isValidRow(row) && !Number.isNaN(timeOf(row))
     && (parseInt(getVal(row, 'Node ID')) <= MAX_NODE_ID || getSiteId(row) === TEST_SITE));
@@ -322,7 +341,6 @@ function summarise(allRows, isInRange) {
   const seen = rows.filter(isInRange).map(row => ({ key: keys.get(row), time: timeOf(row) }));
   const newest = seen.reduce((max, { time }) => Math.max(max, time), 0);
   const nodes = new Map(seen.filter(({ time }) => newest - time <= WEEK).map(({ key }) => [key, { online: false, reading: null }]));
-  if (!nodes.size) return null;
 
   dropRepeats(rows, keys).forEach(row => {
     const node = nodes.get(keys.get(row));
@@ -335,10 +353,37 @@ function summarise(allRows, isInRange) {
   // Same limits as the central node: 35 minutes, or 125 in rain
   const isOnline = ({ online, reading }) =>
     online && Date.now() - reading.time <= (reading.stageName === 'RAIN' ? 125 : 35) * MINUTE;
-  const all = [...nodes.values()];
-  const online = all.filter(isOnline);
+  return [...nodes].map(([key, node]) => {
+    const [site, nodeId] = key.split(' ');
+    return { site, nodeId: Number(nodeId), online: isOnline(node), reading: node.reading, stage: node.reading ? stageOf(node.reading) : 'UNKNOWN' };
+  }).sort((a, b) => a.site.localeCompare(b.site) || a.nodeId - b.nodeId);
+}
+
+// ── Helper: What visitors may see ─────────────────────
+// One entry per site with its name, worst stage and time. Never a node, a reading or a location.
+function describePublicly(nodes) {
+  return [...new Set(nodes.map(node => node.site))].map(site => {
+    const known = nodes.filter(node => node.site === site && node.reading);
+    // A node that went silent at Elevated or Critical still counts for a day, because the fire may have reached it
+    const current = known.filter(({ online, stage, reading }) =>
+      online || (STAGE_LEVELS.get(stage) >= 2 && Date.now() - reading.time <= DAY));
+    const worst = current.reduce((a, b) => (a && STAGE_LEVELS.get(a.stage) >= STAGE_LEVELS.get(b.stage) ? a : b), null);
+    return {
+      name: PUBLIC_SITE_NAMES.get(site) || OTHER_SITE_NAME,
+      stage: worst ? worst.stage : 'UNKNOWN',
+      lastUpdated: known.length ? new Date(Math.max(...known.map(node => node.reading.time))).toISOString() : null
+    };
+  });
+}
+
+// ── Helper: Summary of all nodes ──────────────────────
+// Returns null when there are no usable rows
+function summarise(allRows, isInRange) {
+  const all = findNodes(allRows, isInRange);
+  if (!all.length) return null;
+  const online = all.filter(node => node.online);
   const stale = online.length === 0;
-  const readingsOf = list => list.filter(node => node.reading).map(({ reading }) => ({ ...reading, stage: stageOf(reading) }));
+  const readingsOf = list => list.filter(node => node.reading).map(({ reading, stage }) => ({ ...reading, stage }));
   const known = readingsOf(all);
   // With every node silent, these are the last known readings
   const readings = stale ? known : readingsOf(online);
@@ -383,6 +428,48 @@ app.use('/api', (req, res, next) => {
 app.use('/api', (req, res, next) => {
   req.includeTest = req.query.includeTest === '1';
   next();
+});
+
+// ── Public routes: no sign-in, and no nodes, readings or locations ──
+app.get('/api/public/config', (req, res) => res.json(auth.publicConfig));
+
+app.get('/api/public/status', async (req, res) => {
+  if (!sheetsReady) {
+    return res.status(503).json({ error: 'Service initializing' });
+  }
+  try {
+    res.json({ sites: describePublicly(findNodes(await readSiteRows(NODE_DATA), everyRow)) });
+  } catch (error) {
+    console.error('Error fetching public status:', error);
+    res.status(500).json({ error: READ_ERROR });
+  }
+});
+
+// Everything under /api from here on needs a sign-in while the switch is on
+app.use('/api', (req, res, next) => auth.guard(req, res, next));
+
+app.get('/api/me', (req, res) => res.json(req.user));
+
+// Status level: which nodes there are, their stage and whether they are online. No readings.
+// A landowner only gets rows that carry their own Site ID. Asking for another site is refused.
+app.get('/api/status', async (req, res) => {
+  const own = req.user.site;
+  const { site = own } = req.query;
+  if (own && site !== own) {
+    return res.status(403).json({ error: 'Your account cannot use this' });
+  }
+  if (!sheetsReady) {
+    return res.status(503).json({ error: 'Service initializing' });
+  }
+  try {
+    const rows = await readSiteRows(NODE_DATA, req.includeTest);
+    const nodes = findNodes(own ? rows.filter(row => getSiteId(row) === own) : rows, everyRow);
+    res.json(nodes.filter(node => !site || node.site === site)
+      .map(node => ({ siteId: node.site, nodeId: node.nodeId, stage: node.stage, online: node.online })));
+  } catch (error) {
+    console.error('Error fetching status:', error);
+    res.status(500).json({ error: READ_ERROR });
+  }
 });
 
 // With ?view=dashboard, repeated uploads are left out, and each node's last reading is always
@@ -480,8 +567,9 @@ app.use((req, res) => {
 // ── WebSocket Server ──────────────────────────────────
 const WS_PORT = process.env.WS_PORT || 8080;
 
+// It sends readings to anyone who connects, so it does not start while a sign-in is needed
 /* istanbul ignore next */
-if (process.env.NODE_ENV !== 'test') {
+if (process.env.NODE_ENV !== 'test' && !auth.enabled) {
   const wss = new WebSocket.Server({ port: WS_PORT });
 
   wss.on('connection', ws => {
@@ -508,7 +596,7 @@ if (process.env.NODE_ENV !== 'test') {
 
       if (!lastValidNode) return;
 
-      const summary = summarise(nodeRows, () => true);
+      const summary = summarise(nodeRows, everyRow);
       const data = {
         node: parseNodeRow(lastValidNode),
         aggregate: summary && {
@@ -544,7 +632,7 @@ const PORT = process.env.PORT || 3000;
 if (process.env.NODE_ENV !== 'test') {
   app.listen(PORT, () => {
     console.log(`✅ REST API running on port ${PORT}`);
-    console.log(`✅ WebSocket running on port ${WS_PORT}`);
+    console.log(auth.enabled ? '✅ Sign-in is on. WebSocket is off' : `✅ WebSocket running on port ${WS_PORT}`);
   });
 }
 
@@ -554,6 +642,10 @@ app.setTestMode = (ready = true) => {
   if (ready) doc = new GoogleSpreadsheet();
 };
 app.getDoc = () => doc;
+app.setAuthForTest = env => {
+  auth = createAuth(env, ACCESS);
+  return auth;
+};
 app.setSheetCacheForTest = ms => {
   sheetCacheMs = ms;
   rowCache.clear();
