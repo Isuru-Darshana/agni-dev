@@ -17,11 +17,13 @@ const AgniSignIn = (() => {
         let config = null;
         let session = null; // { pool, access, refresh, expires }
         let view = 'loading';
+        let account = { role: null, site: null };
 
         function clear() {
             config = null;
             session = null;
             view = 'loading';
+            account = { role: null, site: null };
         }
 
         async function requestTokens(pool, fields) {
@@ -48,7 +50,8 @@ const AgniSignIn = (() => {
             }
         }
 
-        async function fetchWithToken(url) {
+        // With a body it sends that as JSON in a POST request
+        async function fetchWithToken(url, body) {
             if (session && browser.now() > session.expires - RENEW_BEFORE_MS) {
                 try {
                     await requestTokens(session.pool, { grant_type: 'refresh_token', refresh_token: session.refresh });
@@ -57,7 +60,9 @@ const AgniSignIn = (() => {
                     throw error;
                 }
             }
-            const response = await browser.fetch(url, { headers: session ? { Authorization: `Bearer ${session.access}` } : {} });
+            const headers = session ? { Authorization: `Bearer ${session.access}` } : {};
+            const response = await browser.fetch(url, body === undefined ? { headers }
+                : { method: 'POST', body: JSON.stringify(body), headers: { ...headers, 'Content-Type': 'application/json' } });
             if (response.status === 401) {
                 clear();
                 throw new Error('Backend answered 401');
@@ -70,6 +75,10 @@ const AgniSignIn = (() => {
             get view() { return view; },
             get required() { return Boolean(config && config.authEnabled); },
             get signedIn() { return Boolean(session); },
+            get role() { return account.role; },
+            get site() { return account.site; },
+            // Whether the backend has regions, villages and sites switched on
+            get hierarchy() { return Boolean(config && config.hierarchyEnabled); },
             fetch: fetchWithToken,
 
             // Works out the view. Throws when the backend can't be reached, and can then be called again.
@@ -92,7 +101,8 @@ const AgniSignIn = (() => {
                 }
                 const response = await fetchWithToken('/api/me');
                 if (!response.ok && response.status !== 403) throw new Error(`Backend answered ${response.status}`);
-                view = response.ok ? VIEWS[(await response.json()).role] || 'none' : 'none';
+                if (response.ok) account = await response.json();
+                view = VIEWS[account.role] || 'none';
             },
 
             async start(pool) {

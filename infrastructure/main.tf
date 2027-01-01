@@ -11,6 +11,14 @@ module "iam" {
   environment  = var.environment
   secret_name  = var.secret_name
   aws_region   = var.aws_region
+
+  structure_table_arn = module.structure.table_arn
+}
+
+module "structure" {
+  source       = "./modules/structure"
+  project_name = var.project_name
+  environment  = var.environment
 }
 
 module "secrets" {
@@ -28,26 +36,31 @@ module "alb" {
 }
 
 module "ecs" {
-  source              = "./modules/ecs"
-  project_name        = var.project_name
-  environment         = var.environment
-  cluster_name        = var.ecs_cluster_name
-  service_name        = var.ecs_service_name
-  ecr_repository_url  = module.ecr.repository_url
-  task_cpu            = var.ecs_task_cpu
-  task_memory         = var.ecs_task_memory
-  container_port      = var.container_port
-  websocket_port      = var.websocket_port
-  execution_role_arn  = module.iam.execution_role_arn
-  task_role_arn       = module.iam.task_role_arn
-  secret_arn          = module.secrets.secret_arn
-  target_group_arn    = module.alb.target_group_arn
-  alb_sg_id           = module.alb.security_group_id
+  source             = "./modules/ecs"
+  project_name       = var.project_name
+  environment        = var.environment
+  cluster_name       = var.ecs_cluster_name
+  service_name       = var.ecs_service_name
+  ecr_repository_url = module.ecr.repository_url
+  task_cpu           = var.ecs_task_cpu
+  task_memory        = var.ecs_task_memory
+  container_port     = var.container_port
+  websocket_port     = var.websocket_port
+  execution_role_arn = module.iam.execution_role_arn
+  task_role_arn      = module.iam.task_role_arn
+  secret_arn         = module.secrets.secret_arn
+  target_group_arn   = module.alb.target_group_arn
+  alb_sg_id          = module.alb.security_group_id
 
   auth_settings = merge(
     { AUTH_ENABLED = tostring(var.auth_enabled) },
     module.cognito.backend_settings
   )
+
+  structure_settings = {
+    HIERARCHY_ENABLED = tostring(var.hierarchy_enabled)
+    STRUCTURE_TABLE   = module.structure.table_name
+  }
 }
 
 module "s3" {

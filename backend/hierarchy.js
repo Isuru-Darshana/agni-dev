@@ -1,0 +1,358 @@
+// AGNI GUARD - regions, villages, sites, responses and node positions. Off unless HIERARCHY_ENABLED is true.
+// Apart from the public map, every route needs a verified sign-in, also while AUTH_ENABLED is off.
+const express = require('express');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+const S = require('./structure');
+const { createStore } = require('./store');
+
+const ROLE_NAMES = new Map([
+  ['admin', 'Project team'], ['primary', 'Forest Department'], ['secondary', 'Police or fire brigade'], ['landowner', 'Landowner'], ['installer', 'Installer']
+]);
+const ALL_SITES = ['admin', 'primary', 'secondary'];
+const FULL_VIEW = ['admin', 'primary'];
+const STATES = ['Seen', 'On the way', 'Arrived', 'Fire confirmed', 'False alarm', 'Handed over'];
+const LANDOWNER_STATES = ['Seen', 'Arrived', 'Fire confirmed', 'False alarm'];
+const MAX_NOTE = 200;
+const CONFIRM_ABOVE_METRES = 100;
+const BODY_LIMIT = '2kb';
+const NEW_PATHS = /^\/(public\/regions|regions|villages|sites|nodes|admin)(\/|$)/i;
+const SITE_NOTE = 'The site code must match the SITE_ID that the firmware of this site is built with. Landowners also need the sign-in group of the site.';
+
+// An answer other than success
+class Refusal extends Error {
+  constructor(status, error, more = {}) {
+    super(error);
+    this.status = status;
+    this.body = { error, ...more };
+  }
+}
+const notFound = () => new Refusal(404, 'Not found');
+const forbidden = () => new Refusal(403, 'Your account cannot use this');
+
+// ── Checking what was sent ────────────────────────────
+// rules: [name, check, message]. Returns only the named fields. Anything else in the body is refused.
+function readBody(body, rules) {
+  if (Array.isArray(body)) throw new Refusal(400, 'Send one object');
+  const sent = new Map(Object.entries(body));
+  const unknown = [...sent.keys()].find(name => !rules.some(([known]) => known === name));
+  if (unknown !== undefined) throw new Refusal(400, 'The request has a field that is not known here');
+  return Object.fromEntries(rules.map(([name, check, message]) => {
+    const value = sent.get(name);
+    if (!check(value)) throw new Refusal(400, message);
+    return [name, value];
+  }));
+}
+const optional = check => value => value === undefined || check(value);
+const isText = value => typeof value === 'string';
+// \p{Cc} are control characters. A line break is fine in a note.
+const isNote = value => isText(value) && value.trim().length <= MAX_NOTE && !/\p{Cc}/u.test(value.replace(/\r?\n/g, ' '));
+const NAME_RULE = ['name', S.isName, 'Give a name of 2 to 60 letters or digits'];
+
+function makeId(name) {
+  const id = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join('-');
+  if (!id) throw new Refusal(400, 'The name needs at least one English letter or digit');
+  return id;
+}
+
+// ── What each level may see ───────────────────────────
+const toTime = time => (time === null ? null : new Date(time).toISOString());
+const mapUrl = position => position && `https://www.google.com/maps?q=${position.lat},${position.lon}`;
+const summary = ({ stage, lastCheckIn, counts, worst }) => ({ stage, lastCheckIn: toTime(lastCheckIn), counts, worst });
+const listSite = site => ({ code: site.code, name: site.name, ...summary(site) });
+const listVillage = village => ({ id: village.id, name: village.name, ...summary(village) });
+const listRegion = region => ({ id: region.id, name: region.name, mapPosition: region.mapPosition, ...summary(region) });
+const nameOf = ({ id, name }) => ({ id, name });
+
+function showFullNode({ id, node, place, position, stage, state, lastStage, lastCheckIn, reading }) {
+  return {
+    id, node, place, stage, state, lastStage, lastCheckIn: toTime(lastCheckIn), position, mapUrl: mapUrl(position),
+    readings: reading && {
+      riskScore: reading.riskScore, pm25: reading.pm25, temperature: reading.tempFused, humidity: reading.humidityFused,
+      battery: reading.soc, windMs: reading.windMs, windGustMs: reading.windGustMs
+    }
+  };
+}
+
+function showSite(site, role) {
+  const base = {
+    code: site.code, name: site.name, village: nameOf(site.village), region: nameOf(site.region),
+    stage: site.stage, lastCheckIn: toTime(site.lastCheckIn), counts: site.counts
+  };
+  if (FULL_VIEW.includes(role)) return { ...base, level: 'full', nodes: site.nodes.map(showFullNode) };
+  return {
+    ...base, level: 'status', locations: site.nodes.map(({ node, place, stage, state, position }) => ({
+      location: node, place, stage, state, ...(role === 'secondary' && { mapUrl: mapUrl(position) })
+    }))
+  };
+}
+
+// User IDs are kept in the table but not shown
+const showResponse = ({ time, state, note, role, organisation }) => ({ time, state, note, role, roleName: ROLE_NAMES.get(role), organisation });
+
+// options: structure and store for tests, getAuth, readNodes (every node in the sheet) and the limits below
+function createHierarchy(env, options) {
+  const value = (env.HIERARCHY_ENABLED || 'false').toLowerCase();
+  if (!['true', 'false'].includes(value)) throw new Error('HIERARCHY_ENABLED must be true or false');
+  if (value === 'false') {
+    return {
+      enabled: false,
+      publicConfig: {},
+      handle: (req, res, next) => (NEW_PATHS.test(req.path) ? res.status(404).json({ error: 'Route not found' }) : next()),
+      isKnownRow: async () => () => true
+    };
+  }
+  if (!env.STRUCTURE_TABLE) throw new Error('HIERARCHY_ENABLED is true, but STRUCTURE_TABLE is not set');
+
+  const {
+    structure: file = require('./structure.json'), store = createStore(env.STRUCTURE_TABLE, env.AWS_REGION || 'ap-south-1'),
+    getAuth, readNodes, requestsPerMinute = 600, writesPerMinute = 20, structureCacheMs = 15000
+  } = options;
+  S.validate(file);
+
+  // ── The structure, from the file and the table ──────
+  let cached = null;
+  const readStructure = async () => S.merge(file, ...await Promise.all([store.additions(), store.positions()]));
+
+  // For reading. Old names and positions are better than no page at all, so a failed read falls back to the last one.
+  async function getStructure() {
+    if (cached && Date.now() < cached.expires) return cached.structure;
+    try {
+      cached = { structure: await readStructure(), expires: Date.now() + structureCacheMs };
+    } catch (error) {
+      if (!cached) throw error;
+      console.error('Could not refresh the structure, using the last one:', error.name);
+    }
+    return cached.structure;
+  }
+  const getTree = async includeTest => {
+    const [structure, nodes] = await Promise.all([getStructure(), readNodes(includeTest)]);
+    if (!nodes) throw new Refusal(503, 'Service initializing');
+    return S.buildTree(structure, nodes, Date.now());
+  };
+  // The position in use can change between reading and saving, so a write always reads again
+  async function save(write, conflict) {
+    const saved = await write();
+    cached = null;
+    if (!saved) throw new Refusal(409, conflict);
+  }
+
+  // ── Who may use what ────────────────────────────────
+  const tooMany = { error: 'Too many requests. Wait a minute and try again' };
+  const limit = (perMinute, keyGenerator) => rateLimit({
+    windowMs: 60000, limit: perMinute, keyGenerator, message: tooMany, standardHeaders: true, legacyHeaders: false, validate: { xForwardedForHeader: false }
+  });
+  // CloudFront adds the visitor's address and the load balancer then adds CloudFront's, so the visitor is second from the end.
+  // Without this, everyone behind CloudFront would count as one visitor.
+  const perVisitor = limit(requestsPerMinute, req => ipKeyGenerator((req.get('X-Forwarded-For') || '').split(',').at(-2)?.trim() || req.ip));
+  const perUser = limit(writesPerMinute, req => req.account.id);
+
+  const noStore = (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  };
+  const signedIn = (req, res, next) => getAuth().requireUser(req, res, next);
+  const allow = roles => (req, res, next) => {
+    const isAdmin = req.user.role === 'admin';
+    req.includeTest = req.query.includeTest === '1';
+    next(roles.includes(req.user.role) && (isAdmin || !req.includeTest) ? undefined : forbidden());
+  };
+  const EVERYONE = [...ROLE_NAMES.keys()];
+  const reading = roles => [noStore, signedIn, allow(roles)];
+  const writing = roles => [noStore, signedIn, allow(roles), perUser, express.json({ limit: BODY_LIMIT })];
+  const run = handler => (req, res, next) => handler(req, res).catch(next);
+
+  // Ids outside the account's scope answer exactly like ids that do not exist
+  const maySeeAll = req => ALL_SITES.includes(req.user.role);
+  const maySeeSite = (req, code) => maySeeAll(req) || (req.user.role === 'landowner' && req.user.site === code);
+  const pick = (map, id, allowed) => {
+    const found = allowed && map.get(id);
+    if (!found) throw notFound();
+    return found;
+  };
+  const findSite = async req => pick((await getStructure()).sites, req.params.code, maySeeSite(req, req.params.code));
+
+  const router = express.Router();
+
+  // ── Public: regions only ────────────────────────────
+  router.get('/public/regions', perVisitor, noStore, run(async (req, res) => {
+    const { regions } = await getTree(false);
+    res.json(regions.map(({ id, name, stage, lastCheckIn, mapPosition }) => ({ id, name, stage, lastUpdate: toTime(lastCheckIn), mapPosition })));
+  }));
+
+  // ── Reading ─────────────────────────────────────────
+  router.get('/regions', perVisitor, reading(ALL_SITES), run(async (req, res) => {
+    const { regions, unassigned } = await getTree(req.includeTest);
+    res.json({
+      regions: regions.map(listRegion),
+      ...(req.user.role === 'admin' && { unassigned: unassigned.map(({ code, stage, lastCheckIn, nodes }) => ({ code, stage, lastCheckIn: toTime(lastCheckIn), nodes: nodes.map(showFullNode) })) })
+    });
+  }));
+
+  router.get('/regions/:id', perVisitor, reading(EVERYONE), run(async (req, res) => {
+    const region = pick(new Map((await getTree(false)).regions.map(item => [item.id, item])), req.params.id, maySeeAll(req));
+    res.json({ ...listRegion(region), villages: region.villages.map(listVillage) });
+  }));
+
+  router.get('/villages/:id', perVisitor, reading(EVERYONE), run(async (req, res) => {
+    const village = pick((await getTree(false)).villages, req.params.id, maySeeAll(req));
+    res.json({ ...listVillage(village), region: nameOf(village.region), sites: village.sites.map(listSite) });
+  }));
+
+  // Every site in one list, for the phone page of responders
+  router.get('/sites', perVisitor, reading(ALL_SITES), run(async (req, res) => {
+    res.json([...(await getTree(false)).sites.values()].map(site =>
+      ({ ...listSite(site), village: nameOf(site.village), region: nameOf(site.region), nodes: site.nodes.map(({ node }) => node) })));
+  }));
+
+  router.get('/sites/:code', perVisitor, reading(EVERYONE), run(async (req, res) => {
+    const { code } = req.params;
+    res.json(showSite(pick((await getTree(false)).sites, code, maySeeSite(req, code)), req.user.role));
+  }));
+
+  // ── Responses. They never change a stage and never close an alert: only the sensors do that ──
+  router.get('/sites/:code/responses', perVisitor, reading(EVERYONE), run(async (req, res) => {
+    const { code } = await findSite(req);
+    res.json((await store.responses(code)).map(showResponse));
+  }));
+
+  router.post('/sites/:code/responses', perVisitor, writing([...ALL_SITES, 'landowner']), run(async (req, res) => {
+    const { code } = await findSite(req);
+    const { state, note = '' } = readBody(req.body, [
+      ['state', item => STATES.includes(item), `Choose one of: ${STATES.join(', ')}`],
+      ['note', optional(isNote), `A note is plain text of at most ${MAX_NOTE} characters`]
+    ]);
+    const { role } = req.user;
+    if (role === 'landowner' && !LANDOWNER_STATES.includes(state)) throw forbidden();
+    const entry = { site: code, time: new Date().toISOString(), state, note: note.trim(), role, organisation: req.account.organisation, userId: req.account.id };
+    await save(() => store.addResponse(entry), 'Your update was not saved. Try again');
+    res.status(201).json(showResponse(entry));
+  }));
+
+  // ── Node positions ──────────────────────────────────
+  const findNode = (structure, { site: code, node: number }) => {
+    const site = structure.sites.get(code);
+    const node = site && site.nodes.find(item => String(item.node) === number);
+    if (!node) throw notFound();
+    return { site, node };
+  };
+
+  // What an installer can choose from. No stage and no reading.
+  router.get('/nodes', perVisitor, reading(['admin', 'installer']), run(async (req, res) => {
+    res.json([...(await getStructure()).sites.values()].flatMap(site => site.nodes.map(({ node, place, position }) =>
+      ({ id: S.nodeName(site.code, node), site: site.code, siteName: site.name, node, place, hasPosition: Boolean(position) }))));
+  }));
+
+  router.get('/nodes/:site/:node/position', perVisitor, reading(['admin']), run(async (req, res) => {
+    const { site, node } = findNode(await getStructure(), req.params);
+    res.json((await store.positionHistory(site.code, node.node)).map(({ savedAt, lat, lon, height, first, distanceMetres, role, organisation, userId }) =>
+      ({ time: savedAt, lat, lon, height, first, distanceMetres, role, roleName: ROLE_NAMES.get(role), organisation, userId })));
+  }));
+
+  router.post('/nodes/:site/:node/position', perVisitor, writing(['admin', 'installer']), run(async (req, res) => {
+    const { site, node } = findNode(await readStructure(), req.params);
+    const { confirm, ...position } = readBody(req.body, [
+      ['lat', S.isLat, 'Latitude must be a number from 5 to 10.5, which covers Sri Lanka'],
+      ['lon', S.isLon, 'Longitude must be a number from 79 to 82.5, which covers Sri Lanka'],
+      ['height', S.isHeight, 'Height above sea is needed, in metres'],
+      ['confirm', optional(item => typeof item === 'boolean'), 'confirm must be true or false']
+    ]);
+    const previous = await store.position(site.code, node.node);
+    const old = previous || node.position; // The file can hold a position as well
+    const moved = old && S.distanceMetres(old, position);
+    const distanceMetres = old && Math.round(moved);
+    if (moved > CONFIRM_ABOVE_METRES && !confirm) {
+      throw new Refusal(409, `This is ${distanceMetres} m from the saved position. Press Save position again to confirm the move.`, { needsConfirm: true, distanceMetres });
+    }
+    const entry = {
+      site: site.code, node: node.node, ...position, savedAt: new Date().toISOString(), first: !old, distanceMetres,
+      role: req.user.role, organisation: req.account.organisation, userId: req.account.id
+    };
+    await save(() => store.savePosition(entry, previous), 'Someone else just saved this position. Check it and try again');
+    res.status(201).json({ node: S.nodeName(site.code, node.node), position, first: entry.first, distanceMetres });
+  }));
+
+  // ── Structure, for admins ───────────────────────────
+  router.get('/admin/structure', perVisitor, reading(['admin']), run(async (req, res) => {
+    const { regions } = await getStructure();
+    res.json({
+      regions: regions.map(({ id, name, mapPosition, villages }) => ({
+        id, name, mapPosition, villages: villages.map(village => ({
+          ...nameOf(village), sites: village.sites.map(({ code, name: siteName, nodes }) => ({
+            code, name: siteName, nodes: nodes.map(({ node, place, position }) => ({ id: S.nodeName(code, node), node, place, position }))
+          }))
+        }))
+      }))
+    });
+  }));
+
+  const addedBy = req => ({ addedBy: req.account.id, addedAt: new Date().toISOString() });
+  // Adds an item that must not be there yet
+  async function add(req, res, { exists, item, store: write, conflict, answer = item }) {
+    if (exists) throw new Refusal(409, conflict);
+    await save(() => write({ ...item, ...addedBy(req) }), conflict);
+    res.status(201).json(answer);
+  }
+
+  router.post('/admin/regions', perVisitor, writing(['admin']), run(async (req, res) => {
+    const { name, mapPosition } = readBody(req.body, [NAME_RULE, ['mapPosition', optional(S.isMapPosition), 'mapPosition must be [latitude, longitude] in Sri Lanka']]);
+    const id = makeId(name);
+    const { regions } = await readStructure();
+    // Visitors see this position, so it is kept to about 10 km
+    const rough = mapPosition ? mapPosition.map(degrees => Math.round(degrees * 10) / 10) : null;
+    await add(req, res, { exists: regions.some(region => region.id === id), item: { id, name, mapPosition: rough }, store: store.addRegion, conflict: 'There is already a region with this name' });
+  }));
+
+  router.post('/admin/villages', perVisitor, writing(['admin']), run(async (req, res) => {
+    const { name, regionId } = readBody(req.body, [NAME_RULE, ['regionId', isText, 'Choose the region of this village']]);
+    const id = makeId(name);
+    const { regions, villages } = await readStructure();
+    if (!regions.some(region => region.id === regionId)) throw new Refusal(400, 'Choose a region that exists');
+    await add(req, res, { exists: villages.has(id), item: { id, name, regionId }, store: store.addVillage, conflict: 'There is already a village with this name' });
+  }));
+
+  router.post('/admin/sites', perVisitor, writing(['admin']), run(async (req, res) => {
+    const item = readBody(req.body, [
+      NAME_RULE, ['code', S.isCode, 'The site code is 2 to 4 capital letters or digits, and not TEST or OLD'], ['villageId', isText, 'Choose the village of this site']
+    ]);
+    const { villages, sites } = await readStructure();
+    if (!villages.has(item.villageId)) throw new Refusal(400, 'Choose a village that exists');
+    await add(req, res, { exists: sites.has(item.code), item, store: store.addSite, conflict: 'There is already a site with this code', answer: { ...item, note: SITE_NOTE } });
+  }));
+
+  router.post('/admin/nodes', perVisitor, writing(['admin']), run(async (req, res) => {
+    const item = readBody(req.body, [
+      ['site', isText, 'Choose the site of this node'], ['node', S.isNode, `The node number is from 1 to ${S.MAX_NODE}`],
+      ['place', S.isName, 'Give a plain place name of 2 to 60 letters or digits']
+    ]);
+    const site = (await readStructure()).sites.get(item.site);
+    if (!site) throw new Refusal(400, 'Choose a site that exists');
+    await add(req, res, {
+      exists: site.nodes.some(({ node }) => node === item.node), item, store: store.addNode, conflict: 'This site already has a node with this number',
+      answer: { id: S.nodeName(item.site, item.node), ...item }
+    });
+  }));
+
+  // ── Refusals and failures ───────────────────────────
+  // Express knows an error handler by its four parameters
+  // eslint-disable-next-line no-unused-vars
+  router.use((error, req, res, next) => {
+    if (error instanceof Refusal) return res.status(error.status).json(error.body);
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'The request is too large' });
+    if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request is not valid JSON' });
+    console.error('Structure route failed:', error.name, error.message);
+    res.status(500).json({ error: 'Something went wrong. Try again soon' });
+  });
+
+  return {
+    enabled: true,
+    publicConfig: { hierarchyEnabled: true },
+    handle: router,
+    // For the older routes: rows of a site code that nobody assigned are for admins only. Rows without a code stay.
+    async isKnownRow(getSiteId) {
+      const { sites } = await getStructure();
+      return row => !getSiteId(row) || sites.has(getSiteId(row));
+    }
+  };
+}
+
+module.exports = { createHierarchy };

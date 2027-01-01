@@ -41,11 +41,11 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 331 passing |
+| Test Cases | 700 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
-| Branch Coverage | 97.06% |
+| Branch Coverage | 98.38% |
 
 ---
 
@@ -97,12 +97,19 @@ agni-dev/
 ├── backend/                    # Node.js REST API + WebSocket server (WebSocket not exposed yet)
 │   ├── server.js               # Main application entry point
 │   ├── auth.js                 # Sign-in checks, off by default
+│   ├── hierarchy.js            # Regions, villages, sites, responses and node positions, off by default
+│   ├── structure.js            # Rules for the structure and the worst stage
+│   ├── structure.json          # The regions, villages, sites and nodes to start from
+│   ├── store.js                # DynamoDB table for what people add
 │   ├── package.json            # Dependencies and scripts
 │   ├── Dockerfile              # Multi-stage container build
 │   └── tests/
 │       ├── api.test.js         # Backend API tests (124 tests)
 │       ├── access.test.js      # Who may use which route (114 tests)
 │       ├── signin.test.js      # Dashboard sign-in and limited views (36 tests)
+│       ├── hierarchy.test.js   # Region, response and position routes for each role (274 tests)
+│       ├── structure.test.js   # Structure file and worst stage (35 tests)
+│       ├── regions.test.js     # Wording, map and addresses of the region pages (60 tests)
 │       └── status.test.js      # Dashboard status rule tests (57 tests)
 │
 ├── frontend/                   # Static dashboard
@@ -110,7 +117,9 @@ agni-dev/
 │   ├── css/
 │   │   └── styles.css          # Dashboard styles
 │   └── js/
-│       └── app.js              # Dashboard logic + API integration
+│       ├── app.js              # Dashboard logic + API integration
+│       ├── regions.js          # Wording and map rules of the region pages
+│       └── places.js           # Region, village, site and structure pages
 │
 ├── infrastructure/             # Terraform IaC
 │   ├── main.tf                 # Root module
@@ -124,6 +133,7 @@ agni-dev/
 │       ├── alb/                # Application Load Balancer
 │       ├── iam/                # IAM roles and policies
 │       ├── cognito/            # Sign-in: user pools, groups and dashboard clients
+│       ├── structure/          # DynamoDB table for structure, positions and responses
 │       ├── s3/                 # S3 bucket for frontend
 │       ├── cloudfront/         # CloudFront distribution
 │       └── secrets/            # Secrets Manager
@@ -154,11 +164,11 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 331 test cases in 4 files
+- 700 test cases in 7 files
 - 100% statement coverage
 - 100% function coverage
 - 100% line coverage
-- 97.06% branch coverage
+- 98.38% branch coverage
 
 #### 2. Security Pipeline (`security.yml`)
 
@@ -214,7 +224,7 @@ Push to main → Build Docker Image
 | Role | Purpose |
 |------|---------|
 | AgniGuardECSExecutionRole | ECS task execution, ECR pull, Secrets access |
-| AgniGuardECSTaskRole | CloudWatch logs write access |
+| AgniGuardECSTaskRole | CloudWatch logs write access. Once applied, also read and add on the `agni-guard-structure` table, nothing else |
 
 ### Networking
 
@@ -314,6 +324,45 @@ Needs the Cognito resources from Terraform, and a deployed release that includes
 
 Later deploys keep the setting, because each one copies the running revision. To turn it off, set `auth_enabled = false` and repeat steps 1 and 3. If a setting is missing, the backend refuses to start and ECS returns to the previous revision.
 
+### Regions, villages, sites and responses
+
+Off by default. While `HIERARCHY_ENABLED` is not `true`, these routes return 404 and the dashboard looks as before. Apart from the public map, they need a verified sign-in. While `AUTH_ENABLED` is off they return 401.
+
+| Method | Endpoint | Roles | Description |
+|--------|----------|-------|-------------|
+| GET | `/api/public/regions` | everyone | `id`, `name`, `stage`, `lastUpdate` and a rough `mapPosition` of each region. Nothing else |
+| GET | `/api/regions` | admin, primary, secondary | Regions with worst stage and counts. Admins also get `unassigned` site codes |
+| GET | `/api/regions/:id`, `/api/villages/:id` | admin, primary, secondary | The same, with the villages or sites in it |
+| GET | `/api/sites` | admin, primary, secondary | All sites in one list |
+| GET | `/api/sites/:code` | admin, primary, secondary, landowner (own site) | Nodes with readings for admin and primary. Locations at status level for the others |
+| GET | `/api/sites/:code/responses` | admin, primary, secondary, landowner (own site) | Newest 100 responses |
+| POST | `/api/sites/:code/responses` | admin, primary, secondary, landowner (own site, four states) | Add `{state, note?}` |
+| GET | `/api/nodes` | admin, installer | Nodes to record a position for. No sensor data |
+| POST | `/api/nodes/:site/:node/position` | admin, installer | Save `{lat, lon, height, confirm?}` |
+| GET | `/api/nodes/:site/:node/position` | admin | Position history |
+| GET | `/api/admin/structure` | admin | The whole structure |
+| POST | `/api/admin/regions`, `/villages`, `/sites`, `/nodes` | admin | Add to the structure |
+
+- **Structure:** `backend/structure.json` is the base and is checked at startup. What admins add is stored in DynamoDB and merged over it. Nothing is ever deleted.
+- **Worst stage:** a region, village or site has the worst stage below it. From mild to severe: Normal and Rain, Alert, No signal and Waiting, Elevated, Critical. A node that went silent at Elevated or Critical keeps that stage for 24 hours. A site that is silent or waiting is never all clear.
+- **Out of scope:** an ID that the account may not see returns 404, the same as one that does not exist.
+- **Site codes** that are not in the structure are hidden from everyone except admins, on the older data routes too. Rows without a Site ID are shown there as before, but they do not count for a region until the firmware sends the code.
+- **Responses** can't be edited or deleted, and never change a stage or close an alert.
+- **Positions** need a height and must be in Sri Lanka. A move of more than 100 m returns 409 with the distance until it is sent again with `confirm: true`.
+- **Organisation** in the response log comes from a Cognito group that starts with `org-`. Underscores become spaces, so `org-Fire_brigade,_Gomara` shows as "Fire brigade, Gomara".
+- **Limits:** 600 requests a minute for each visitor, 20 writes a minute for each account, and 2 KB for each request body. They count per running task.
+
+#### Turning it on
+
+Sign-in must be on as well. See [Turning it on](#turning-it-on) above.
+
+1. Set `auth_enabled = true`, `hierarchy_enabled = true` and `site_ids = ["KN", "KD"]` in `terraform.tfvars`. The last one creates the landowner groups of both sites.
+2. Run `terraform plan`, check it, then `terraform apply`. It adds the table and its access, lets CloudFront pass POST requests on `/api/*`, and registers a new task definition revision.
+3. Create any `org-` groups in the users pool in the Cognito console, and add each account to its groups.
+4. Move the service to the new revision with the `aws ecs update-service` command above.
+
+To turn it off, set `hierarchy_enabled = false` and repeat steps 2 and 4. The table and its data stay.
+
 ### WebSocket (planned)
 
 Not live yet: the load balancer has no listener on port 8080, so the dashboard polls the REST API instead. Once exposed, the server will broadcast sensor data every 5 seconds to all connected clients.
@@ -392,7 +441,10 @@ npm test
 File       | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
 -----------|---------|----------|---------|---------|------------------
 auth.js    |   100   |   100    |   100   |   100   |
-server.js  |   100   |  96.50   |   100   |   100   | (short-circuit ||)
+hierarchy.js |   100   |   100    |   100   |   100   |
+server.js  |   100   |  96.62   |   100   |   100   | (short-circuit ||)
+store.js   |   100   |   100    |   100   |   100   |
+structure.js |   100   |   100    |   100   |   100   |
 ```
 
 ### Test Stack
@@ -430,11 +482,14 @@ server.js  |   100   |  96.50   |   100   |   100   | (short-circuit ||)
 | Dashboard status rules | 57 | Stages, silent nodes, sites, wind, alerts, daily summary, CSV export |
 | Access (`access.test.js`) | 114 | 401 and 403 for each role and route, own site only, public routes, the switch |
 | Dashboard sign-in (`signin.test.js`) | 36 | PKCE, tokens never stored, renewal, view of each role |
-| **Total** | **331** | |
+| Structure (`structure.test.js`) | 35 | Startup checks, merging, worst stage, silence is never all clear |
+| Regions and responses (`hierarchy.test.js`) | 274 | Each role on each route, own site only, validation, 100 m check, append-only log, both switches |
+| Region pages (`regions.test.js`) | 60 | Map, wording for each level, addresses each role can open |
+| **Total** | **700** | |
 
 ### Coverage Strategy
 
-Coverage is for `backend/server.js` and `backend/auth.js` only. Branch coverage of 97.06% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
+Coverage is for the backend files only. Branch coverage of 98.38% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
 
 ---
 
@@ -487,9 +542,10 @@ Region: ap-south-1
 | `s3` | S3 bucket + website config + public access block + bucket policy |
 | `cloudfront` | CloudFront distribution for the dashboard and API |
 | `cognito` | 2 user pools, 2 clients, 2 domains and 6 groups for sign-in. No users |
+| `structure` | DynamoDB table for structure additions, node positions and responses |
 | `secrets` | Secrets Manager secret reference |
 
-**Total AWS resources managed: 20**, plus 12 for sign-in once applied
+**Total AWS resources managed: 20**, plus 12 for sign-in and 2 for regions and responses once applied
 
 ---
 

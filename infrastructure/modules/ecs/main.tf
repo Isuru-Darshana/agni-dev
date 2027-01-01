@@ -87,14 +87,14 @@ resource "aws_ecs_task_definition" "this" {
       }
     ]
 
-    environment = [for name, value in var.auth_settings : { name = name, value = value }]
+    environment = [for name, value in merge(var.auth_settings, var.structure_settings) : { name = name, value = value }]
 
     secrets = [
-      { name = "SHEET_ID",      valueFrom = "${var.secret_arn}:SHEET_ID::" },
-      { name = "CLIENT_EMAIL",  valueFrom = "${var.secret_arn}:CLIENT_EMAIL::" },
-      { name = "PRIVATE_KEY",   valueFrom = "${var.secret_arn}:PRIVATE_KEY::" },
-      { name = "PORT",          valueFrom = "${var.secret_arn}:PORT::" },
-      { name = "NODE_ENV",      valueFrom = "${var.secret_arn}:NODE_ENV::" }
+      { name = "SHEET_ID", valueFrom = "${var.secret_arn}:SHEET_ID::" },
+      { name = "CLIENT_EMAIL", valueFrom = "${var.secret_arn}:CLIENT_EMAIL::" },
+      { name = "PRIVATE_KEY", valueFrom = "${var.secret_arn}:PRIVATE_KEY::" },
+      { name = "PORT", valueFrom = "${var.secret_arn}:PORT::" },
+      { name = "NODE_ENV", valueFrom = "${var.secret_arn}:NODE_ENV::" }
     ]
 
     logConfiguration = {

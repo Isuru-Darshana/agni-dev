@@ -7,10 +7,13 @@ const cors = require('cors');
 const WebSocket = require('ws');
 require('dotenv').config();
 const { createAuth } = require('./auth');
+const { createHierarchy } = require('./hierarchy');
 
 const app = express();
 app.disable('x-powered-by');
 app.use(cors());
+// Regions, villages, sites and responses. Comes first, because it has its own sign-in check and its own limit on the size of a request.
+app.use('/api', (req, res, next) => hierarchy.handle(req, res, next));
 app.use(express.json());
 
 // ── State ─────────────────────────────────────────────
@@ -39,6 +42,11 @@ const ACCESS = new Map([
   ['/me', ['admin', 'primary', 'secondary', 'landowner', 'installer']]
 ]);
 let auth = createAuth(process.env, ACCESS);
+
+// Every node in the sheet, or null while the sheet is not connected
+const readNodes = async includeTest => (sheetsReady ? findNodes(await readRowsWithoutTests(NODE_DATA, includeTest), everyRow, Infinity) : null);
+const hierarchyOptions = { getAuth: () => auth, readNodes };
+let hierarchy = createHierarchy(process.env, hierarchyOptions);
 
 // Shown to visitors instead of the real error, which can name the Google project. The log has the details.
 const READ_ERROR = 'Could not read the sensor data';
@@ -168,9 +176,16 @@ function getSiteId(row) {
 }
 
 // ── Helper: Read a tab without the bench test rows ────
-async function readSiteRows(index, includeTest = false) {
+async function readRowsWithoutTests(index, includeTest) {
   const rows = await readRows(index);
   return includeTest ? rows : rows.filter(row => getSiteId(row) !== TEST_SITE);
+}
+
+// ── Helper: Read the rows that a request may see ──────
+// Without a request, or for anyone but an admin, rows of unassigned sites are left out as well
+async function readSiteRows(index, { includeTest = false, user } = {}) {
+  const rows = await readRowsWithoutTests(index, includeTest);
+  return user && user.role === 'admin' ? rows : rows.filter(await hierarchy.isKnownRow(getSiteId));
 }
 
 // ── Helper: Check if row has valid data ───────────────
@@ -333,14 +348,14 @@ const everyRow = () => true;
 
 // Returns { site, nodeId, online, reading, stage } for each node, sorted. Reading is the last one it sent, or null.
 // A node counts if it has a row within a week of the newest one, so removed nodes do not stay offline forever.
-function findNodes(allRows, isInRange) {
+function findNodes(allRows, isInRange, maxAge = WEEK) {
   const timeOf = row => parseTimestamp(getVal(row, 'Timestamp'));
   const rows = allRows.filter(row => isValidRow(row) && !Number.isNaN(timeOf(row))
     && (parseInt(getVal(row, 'Node ID')) <= MAX_NODE_ID || getSiteId(row) === TEST_SITE));
   const keys = keyRows(rows);
   const seen = rows.filter(isInRange).map(row => ({ key: keys.get(row), time: timeOf(row) }));
   const newest = seen.reduce((max, { time }) => Math.max(max, time), 0);
-  const nodes = new Map(seen.filter(({ time }) => newest - time <= WEEK).map(({ key }) => [key, { online: false, reading: null }]));
+  const nodes = new Map(seen.filter(({ time }) => newest - time <= maxAge).map(({ key }) => [key, { online: false, reading: null }]));
 
   dropRepeats(rows, keys).forEach(row => {
     const node = nodes.get(keys.get(row));
@@ -431,7 +446,7 @@ app.use('/api', (req, res, next) => {
 });
 
 // ── Public routes: no sign-in, and no nodes, readings or locations ──
-app.get('/api/public/config', (req, res) => res.json(auth.publicConfig));
+app.get('/api/public/config', (req, res) => res.json({ ...auth.publicConfig, ...hierarchy.publicConfig }));
 
 app.get('/api/public/status', async (req, res) => {
   if (!sheetsReady) {
@@ -462,7 +477,7 @@ app.get('/api/status', async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const rows = await readSiteRows(NODE_DATA, req.includeTest);
+    const rows = await readSiteRows(NODE_DATA, req);
     const nodes = findNodes(own ? rows.filter(row => getSiteId(row) === own) : rows, everyRow);
     res.json(nodes.filter(node => !site || node.site === site)
       .map(node => ({ siteId: node.site, nodeId: node.nodeId, stage: node.stage, online: node.online })));
@@ -479,7 +494,7 @@ app.get('/api/sensor-data', parseSince, async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const rows = await readSiteRows(NODE_DATA, req.includeTest);
+    const rows = await readSiteRows(NODE_DATA, req);
     console.log(`Fetched ${rows.length} rows from NodeData`);
     const validRows = rows.filter(row => isValidRow(row) && req.isInRange(row));
     console.log(`Valid rows: ${validRows.length}`);
@@ -502,7 +517,7 @@ app.get('/api/sensor-data/latest', async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const rows = await readSiteRows(NODE_DATA, req.includeTest);
+    const rows = await readSiteRows(NODE_DATA, req);
 
     let lastValidRow = null;
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -528,7 +543,7 @@ app.get('/api/aggregate', parseSince, async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const summary = summarise(await readSiteRows(NODE_DATA, req.includeTest), req.isInRange);
+    const summary = summarise(await readSiteRows(NODE_DATA, req), req.isInRange);
     if (!summary) {
       return res.status(404).json({ error: 'No valid data found' });
     }
@@ -544,7 +559,7 @@ app.get('/api/alerts', parseSince, async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    const rows = await readSiteRows(ALERTS, req.includeTest);
+    const rows = await readSiteRows(ALERTS, req);
     res.json(rows.filter(req.isInRange).map(row => ({
       timestamp: getVal(row, 'Timestamp'),
       nodeId:    parseInt(getVal(row, 'Node ID')) || 0,
@@ -645,6 +660,9 @@ app.getDoc = () => doc;
 app.setAuthForTest = env => {
   auth = createAuth(env, ACCESS);
   return auth;
+};
+app.setHierarchyForTest = (env, limits) => {
+  hierarchy = createHierarchy(env, { ...hierarchyOptions, ...limits });
 };
 app.setSheetCacheForTest = ms => {
   sheetCacheMs = ms;

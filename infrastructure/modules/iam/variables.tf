@@ -13,3 +13,8 @@ variable "secret_name" {
 variable "aws_region" {
   type = string
 }
+
+variable "structure_table_arn" {
+  description = "The only table the backend may use"
+  type        = string
+}

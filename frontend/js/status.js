@@ -9,6 +9,8 @@ const AgniStatus = (() => {
     const SETTINGS = {
         // Nodes that should be reporting at each site. A missing one is shown, never hidden.
         EXPECTED_NODES: [1, 2],
+        // Site → its node numbers, when the page knows the structure. Used instead of the line above.
+        EXPECTED_BY_SITE: new Map(),
         // Highest real node ID. Bench tests use node 99, which is ignored.
         MAX_NODE_ID: 7,
         // Sheet timestamps are Sri Lanka time and carry no timezone
@@ -117,7 +119,7 @@ const AgniStatus = (() => {
         const named = [...tags.keys()].filter(site => site !== UNKNOWN_SITE);
         const found = new Map();
         const add = (site, id) => found.set(`${site} ${id}`, { site, id });
-        (named.length ? named : [UNKNOWN_SITE]).forEach(site => SETTINGS.EXPECTED_NODES.forEach(id => add(site, id)));
+        (named.length ? named : [UNKNOWN_SITE]).forEach(site => (SETTINGS.EXPECTED_BY_SITE.get(site) || SETTINGS.EXPECTED_NODES).forEach(id => add(site, id)));
         rows.filter(row => now - row.time <= 7 * DAY).forEach(row => add(row.site, row.nodeId));
         const sorted = [...found].sort(([, a], [, b]) => a.site.localeCompare(b.site) || a.id - b.id);
         return sorted.map(([key, { site, id }], i) => {
