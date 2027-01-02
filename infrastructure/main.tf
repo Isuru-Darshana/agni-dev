@@ -53,7 +53,7 @@ module "ecs" {
   alb_sg_id          = module.alb.security_group_id
 
   auth_settings = merge(
-    { AUTH_ENABLED = tostring(var.auth_enabled) },
+    { AUTH_ENABLED = tostring(var.auth_enabled), SIGNUP_ENABLED = tostring(var.signup_enabled) },
     module.cognito.backend_settings
   )
 
@@ -86,4 +86,6 @@ module "cognito" {
   aws_region   = var.aws_region
   site_url     = "https://${module.cloudfront.domain_name}"
   site_ids     = var.site_ids
+
+  signup_enabled = var.signup_enabled
 }

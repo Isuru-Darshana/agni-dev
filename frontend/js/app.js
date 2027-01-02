@@ -37,6 +37,7 @@ let measure = 'risk';
 let alertKind = 'all';
 let places = null; // The pages for regions, villages and sites, once the backend says they are on
 let placesRefresh = 0;
+let requestHeading = null; // Of the form to ask for an account, once it is built
 
 if (AgniDemo) {
     S.SETTINGS.EXPECTED_NODES = AgniDemo.NODES;
@@ -144,6 +145,7 @@ async function refresh() {
     try {
         await signIn.ready();
         await setUpPlaces();
+        if (signIn.signUp) choosePage();
         if (page === 'places') {
             await places.load();
             placesRefresh = Date.now();
@@ -203,9 +205,14 @@ function render() {
     const now = Date.now();
     renderAccount();
     $('page-places').hidden = true;
+    $('page-request').hidden = page !== 'request';
     ['crumbs', 'stageLine'].forEach(id => { $(id).hidden = true; });
     if (page === 'places') {
         renderPlaces(now);
+        return;
+    }
+    if (page === 'request') {
+        renderRequest();
         return;
     }
     if (isLimited() && limitedItems) {
@@ -244,8 +251,35 @@ function renderAccount() {
     $('account').hidden = !signIn.required || signIn.view === 'loading';
     $('signIn').hidden = $('signInAdmin').hidden = signIn.signedIn;
     $('signOut').hidden = !signIn.signedIn;
+    $('requestAccess').hidden = !signIn.signUp || signIn.signedIn;
     $('page-limited').hidden = !limited || page === 'about';
     document.querySelectorAll('.nav nav a[href="#history"], .nav nav a[href="#alerts"]').forEach(link => { link.hidden = limited; });
+}
+
+// The form to ask for an account
+function renderRequest() {
+    if (!requestHeading) {
+        AgniAccess.createPage({
+            root: $('requestForm'), el, client: AgniAccess.createClient(signIn.signUp, (url, options) => fetch(url, options)),
+            setHeading(...text) {
+                requestHeading = text;
+                setText('headline', text[0]);
+                setText('detail', text[1]);
+            }
+        });
+    }
+    PAGES.forEach(name => { $(`page-${name}`).hidden = true; });
+    $('page-limited').hidden = true;
+    document.body.dataset.theme = 'quiet';
+    document.body.dataset.page = 'request';
+    if (places) places.renderMenu('');
+    document.querySelectorAll('.nav nav a').forEach(link => link.removeAttribute('aria-current'));
+    setText('headline', requestHeading[0]);
+    setText('detail', requestHeading[1]);
+    document.title = `${requestHeading[0]} | Agni Guard`;
+    ['callContact', 'toLive', 'notice'].forEach(id => { $(id).hidden = true; });
+    AgniScene.update({ nodes: [], page, loaded: false });
+    tick();
 }
 
 // Regions, villages and sites. Every role has these pages, and the backend decides what is in them.
@@ -286,7 +320,7 @@ function renderLimited(now) {
         public: () => S.describePublic(limitedItems, now),
         status: () => S.describeStatusLevel(limitedItems),
         installer: () => ({ theme: 'quiet', urgent: false, headline: 'You’re signed in', detail: 'There is nothing here for installers yet.' }),
-        none: () => ({ theme: 'lost', urgent: false, headline: 'Your account has no access yet', detail: 'Ask an administrator to give it a role.' })
+        none: () => ({ theme: 'lost', urgent: false, headline: 'Your account has no access yet', detail: signIn.signUp ? 'The project team checks each request before it gives access. Ask them if it takes long.' : 'Ask an administrator to give it a role.' })
     }[signIn.view]();
     if (isStale(now) && !site.urgent) {
         site = { ...site, theme: 'lost', headline: 'This page is out of date', detail: `It hasn’t been updated since ${S.formatTime(lastRefresh, now)}. It keeps trying by itself.` };
@@ -559,6 +593,10 @@ function renderAlertList(box, list, now) {
 // ── Start, and pause while the tab is hidden ──────────
 function choosePage() {
     const name = location.hash.slice(1);
+    if (name === 'request-access' && signIn.signUp && !signIn.signedIn) {
+        page = 'request';
+        return;
+    }
     const place = places && AgniRegions.findPage(name, { role: signIn.role, site: signIn.site, full: signIn.view === 'full', examples: places.examples });
     if (place) places.open(place);
     page = place ? 'places' : PAGES.includes(name) ? name : 'live';
@@ -591,6 +629,7 @@ AgniScene.onChoose = openNode;
 $('download').addEventListener('click', downloadCsv);
 $('signIn').addEventListener('click', () => signIn.start('user'));
 $('signInAdmin').addEventListener('click', () => signIn.start('admin'));
+$('requestAccess').addEventListener('click', () => { location.hash = 'request-access'; });
 $('signOut').addEventListener('click', () => signIn.end());
 window.addEventListener('hashchange', openPage);
 window.addEventListener('resize', render);

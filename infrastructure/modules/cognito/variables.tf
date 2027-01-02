@@ -15,6 +15,11 @@ variable "site_url" {
   type        = string
 }
 
+variable "signup_enabled" {
+  description = "Let people ask for an account in the users pool. The account can do nothing until an admin adds its groups"
+  type        = bool
+}
+
 variable "site_ids" {
   description = "Sites that landowners can be given"
   type        = set(string)

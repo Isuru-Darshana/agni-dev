@@ -49,9 +49,28 @@ resource "aws_cognito_user_pool" "this" {
     case_sensitive = false
   }
 
-  # No self-signup
+  # No self-signup, unless signup_enabled opens it for the users pool. Never for the admin pool.
+  # A new account has no group, and an account without a group may do nothing.
   admin_create_user_config {
-    allow_admin_create_user_only = true
+    allow_admin_create_user_only = each.key == "users" ? !var.signup_enabled : true
+  }
+
+  # What people write when they ask for an account. It is only shown to the admin and gives no access.
+  # Permanent: Cognito can't rename or remove these, or change their type or length. email is not marked as
+  # required here, because every client may write the required fields of a pool.
+  dynamic "schema" {
+    for_each = each.key == "users" ? { requested_role = 64, organisation = 256 } : {}
+
+    content {
+      name                = schema.key
+      attribute_data_type = "String"
+      mutable             = true
+
+      string_attribute_constraints {
+        min_length = 0
+        max_length = schema.value
+      }
+    }
   }
 
   # Authenticator app only. SMS is never set up.
@@ -98,6 +117,9 @@ resource "aws_cognito_user_pool_client" "dashboard" {
   supported_identity_providers         = ["COGNITO"]
   callback_urls                        = ["${var.site_url}/"]
   logout_urls                          = ["${var.site_url}/"]
+
+  # All that a request for an account may fill in. Not the email: that is the user name, and Cognito copies it.
+  write_attributes = each.key == "users" ? ["name", "phone_number", "custom:requested_role", "custom:organisation"] : null
 
   explicit_auth_flows           = ["ALLOW_REFRESH_TOKEN_AUTH"]
   prevent_user_existence_errors = "ENABLED"
