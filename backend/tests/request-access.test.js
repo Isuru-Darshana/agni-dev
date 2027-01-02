@@ -9,6 +9,7 @@ jest.mock('google-spreadsheet', () => ({
 }));
 
 const { SETTINGS, ADMIN_POOL, jwks, makeToken } = require('./helpers/cognito');
+const { makeTable } = require('./helpers/table');
 const { openPage } = require('./helpers/page');
 const app = require('../server');
 const { createAuth } = require('../auth');
@@ -223,5 +224,17 @@ describe('The page', () => {
     await page.headline('Your account has no access yet');
     expect(page.text()).toContain('The project team checks each request');
     expect(page.button('Request access')).toBeUndefined();
+  });
+
+  test('the form for an update asks for no phone numbers, right under the note', async () => {
+    const table = makeTable();
+    table.start();
+    app.setHierarchyForTest({ HIERARCHY_ENABLED: 'true', STRUCTURE_TABLE: 'test-table' });
+    open(SETTINGS, { token: makeToken(['secondary']), hash: 'site/KN/update', phone: true });
+    const note = await page.until(() => page.$('.respond textarea'));
+    app.setHierarchyForTest({});
+    const help = page.$(`#${note.getAttribute('aria-describedby')}`);
+    expect(help.textContent).toBe('Do not put phone numbers here.');
+    expect(note.parentElement.nextElementSibling).toBe(help);
   });
 });
