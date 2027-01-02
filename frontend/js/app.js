@@ -6,10 +6,7 @@ const CONFIG = {
     // The backend reads Google Sheets at most every 15 seconds, so asking faster gains nothing
     REFRESH_MS: 15 * 1000,
     // After this long without a successful refresh, the page says it is out of date
-    STALE_AFTER_MS: 2 * 60 * 1000,
-    // Phone number for the "Call the site contact" button, such as '+94771234567'.
-    // This page is public, so anyone can see it. The button stays hidden while this is empty.
-    SITE_CONTACT_PHONE: ''
+    STALE_AFTER_MS: 2 * 60 * 1000
 };
 
 const S = AgniStatus;
@@ -18,7 +15,8 @@ const PAGES = ['live', 'history', 'alerts', 'about'];
 const PERIODS = [[1, '24 hours'], [7, '7 days'], [30, '30 days']];
 const ALERT_KINDS = [['all', 'All'], ['fire', 'Fire risk'], ['silent', 'Silent nodes'], ['battery', 'Battery']];
 
-let rows = [];
+let allRows = [];
+let rows = []; // Of the chosen site, or of every site
 let nodes = [];
 let site = null;
 let alerts = [];
@@ -38,6 +36,10 @@ let alertKind = 'all';
 let places = null; // The pages for regions, villages and sites, once the backend says they are on
 let placesRefresh = 0;
 let requestHeading = null; // Of the form to ask for an account, once it is built
+let siteChoice = 'all';
+let openEverywhere = 0; // Open alerts at every site, also while one is chosen
+const siteNames = new Map(); // Site code → name, while the regions are on
+const siteDetails = new Map(); // Site code → its positions and contact
 
 if (AgniDemo) {
     S.SETTINGS.EXPECTED_NODES = AgniDemo.NODES;
@@ -50,6 +52,20 @@ const signIn = AgniDemo ? { view: 'full', required: false, ready: async () => {}
     location, history, session: sessionStorage, now: () => Date.now(), fetch: (url, options) => fetch(url.startsWith('/') ? CONFIG.BACKEND_URL + url : url, options)
 });
 
+// The names come from the backend, which only gives them while the regions are on. The page works without them.
+async function loadTeam() {
+    try {
+        const response = await fetch(`${CONFIG.BACKEND_URL}/api/public/team`);
+        if (!response.ok) throw new Error(`Backend answered ${response.status}`);
+        const { people, award } = await response.json();
+        $('team').replaceChildren(...people.map(({ name, part }) => el('div', {}, el('dt', {}, name), el('dd', {}, part))));
+        setText('award', award);
+        $('teamSection').hidden = false;
+    } catch (error) {
+        console.error('Could not load the names of the team:', error.message);
+    }
+}
+
 // Runs once the sign-in is known. Nothing changes while the backend has regions switched off.
 async function setUpPlaces() {
     if (places || !signIn.hierarchy || signIn.view === 'none') return;
@@ -57,16 +73,20 @@ async function setUpPlaces() {
     if (full && signIn.role) {
         const response = await signIn.fetch('/api/sites');
         if (!response.ok) throw new Error(`Backend answered ${response.status}`);
-        (await response.json()).forEach(({ code, nodes: numbers }) => S.SETTINGS.EXPECTED_BY_SITE.set(code, numbers));
+        (await response.json()).forEach(({ code, name, nodes: numbers }) => {
+            S.SETTINGS.EXPECTED_BY_SITE.set(code, numbers);
+            siteNames.set(code, name);
+        });
     }
     // 404 means that they are switched off in the backend, or not for this account
     const hasExamples = full && Boolean(signIn.role) && (await signIn.fetch('/api/examples/regions')).ok;
     places = AgniPlaces.createPlaces({
-        hasExamples,
+        hasExamples, usersEnabled: signIn.usersEnabled,
         $, el, setText, refresh, full, fetch: signIn.fetch, role: signIn.role, site: signIn.site,
-        signIn: signIn.required && !signIn.signedIn ? () => signIn.start('user') : null, openAlerts: () => alerts.filter(alert => alert.open).length
+        signIn: signIn.required && !signIn.signedIn ? () => { location.hash = 'sign-in'; } : null, openAlerts: () => openEverywhere
     });
     choosePage();
+    loadTeam();
 }
 const isLimited = () => !['loading', 'full'].includes(signIn.view);
 
@@ -145,7 +165,7 @@ async function refresh() {
     try {
         await signIn.ready();
         await setUpPlaces();
-        if (signIn.signUp) choosePage();
+        if (signIn.required) choosePage();
         if (page === 'places') {
             await places.load();
             placesRefresh = Date.now();
@@ -153,8 +173,9 @@ async function refresh() {
             limitedItems = await fetchLimited();
         } else {
             const fresh = S.prepare(await fetchRows(since));
-            rows = S.merge(all ? [] : rows, fresh, now - days * S.DAY);
+            allRows = S.merge(all ? [] : allRows, fresh, now - days * S.DAY);
             loadedDays = days;
+            await loadDetails();
         }
         failed = false;
         if (page !== 'places') {
@@ -185,6 +206,23 @@ async function refresh() {
     if (loaded && !failed && !isLimited() && daysNeeded() > loadedDays) refresh(); // A longer period was chosen while this was loading
 }
 
+// Where the nodes of the site in view are, and whom to call. The page works without it, so a failure is only logged.
+async function loadDetails() {
+    if (!places || !siteNames.size) return;
+    const now = Date.now();
+    const shown = S.sortByRisk(S.buildNodes(rowsOfSite(), now));
+    const node = shown.find(({ key }) => key === view) || shown[0];
+    if (!node || !siteNames.has(node.site)) return;
+    try {
+        const response = await signIn.fetch(`/api/sites/${encodeURIComponent(node.site)}`);
+        if (!response.ok) throw new Error(`Backend answered ${response.status}`);
+        siteDetails.set(node.site, await response.json());
+    } catch (error) {
+        if (signIn.view === 'loading') throw error; // The session ended
+        console.error('Could not load the details of the site:', error.message);
+    }
+}
+
 async function fetchLimited() {
     if (places || (signIn.view !== 'public' && signIn.view !== 'status')) return [];
     const response = await signIn.fetch(signIn.view === 'public' ? '/api/public/status' : '/api/status');
@@ -206,6 +244,7 @@ function render() {
     renderAccount();
     $('page-places').hidden = true;
     $('page-request').hidden = page !== 'request';
+    $('page-sign-in').hidden = page !== 'sign-in';
     ['crumbs', 'stageLine'].forEach(id => { $(id).hidden = true; });
     if (page === 'places') {
         renderPlaces(now);
@@ -215,13 +254,23 @@ function render() {
         renderRequest();
         return;
     }
+    if (page === 'sign-in') {
+        renderSignIn();
+        return;
+    }
     if (isLimited() && limitedItems) {
         renderLimited(now);
         return;
     }
-    nodes = S.buildNodes(rows, now);
-    alerts = loaded ? S.listAlerts(rows, nodes, now, now - 7 * S.DAY) : [];
+    const everyNode = S.buildNodes(allRows, now);
+    const everyAlert = loaded ? S.listAlerts(allRows, everyNode, now, now - 7 * S.DAY) : [];
+    const sites = [...new Set(everyNode.map(node => node.site))];
+    if (!places || !sites.includes(siteChoice)) siteChoice = 'all';
+    rows = rowsOfSite();
+    nodes = siteChoice === 'all' ? everyNode : S.buildNodes(rows, now);
+    alerts = siteChoice === 'all' ? everyAlert : S.listAlerts(rows, nodes, now, now - 7 * S.DAY);
     site = describe(now);
+    renderSites(sites);
     if (view !== 'all' && !nodes.some(node => node.key === view)) view = 'all';
     if (nodes.length === 1) view = nodes[0].key;
 
@@ -234,6 +283,7 @@ function render() {
     });
     const open = alerts.filter(alert => alert.open).length;
     if (places) {
+        openEverywhere = everyAlert.filter(alert => alert.open).length;
         places.renderMenu(page);
     } else {
         $('alertCount').hidden = !open;
@@ -241,19 +291,63 @@ function render() {
     }
 
     renderHeading(now, open);
+    // Choosing one site must not hide a fire at another
+    const other = siteChoice !== 'all' && S.describeSite(everyNode.filter(node => node.site !== siteChoice), now);
+    if (other && other.urgent) {
+        $('notice').hidden = false;
+        setText('notice', `At another site: ${other.headline}. Choose All sites to see it.`);
+    }
     AgniScene.update({ nodes: loaded ? nodes : [], page, loaded });
     if (loaded) ({ live: renderLive, history: renderHistory, alerts: renderAlerts, about: () => {} })[page](now);
     tick();
 }
 
+const rowsOfSite = () => (siteChoice === 'all' ? allRows : allRows.filter(row => row.site === siteChoice));
+
+// One switch per page, for the same choice
+function renderSites(sites) {
+    ['siteSwitchLive', 'siteSwitchHistory', 'siteSwitchAlerts'].forEach(id => {
+        $(id).hidden = !places || sites.length < 2;
+        if (!$(id).hidden) {
+            renderSwitch(id, [['all', 'All sites'], ...sites.map(code => [code, siteNames.get(code) || code])], siteChoice, code => {
+                siteChoice = code;
+                view = 'all';
+                showDetails();
+            });
+        }
+    });
+}
+
+// Gets what belongs to the node or site that was just chosen, and shows it when it is there
+async function showDetails() {
+    try {
+        await loadDetails();
+    } catch {
+        return; // The next refresh starts over
+    }
+    if (page === 'live') render();
+}
+
+function renderCall(number) {
+    $('callContact').hidden = !number;
+    if (number) $('callContact').href = `tel:${number}`;
+}
+
 function renderAccount() {
     const limited = isLimited();
     $('account').hidden = !signIn.required || signIn.view === 'loading';
-    $('signIn').hidden = $('signInAdmin').hidden = signIn.signedIn;
+    $('signIn').hidden = signIn.signedIn;
     $('signOut').hidden = !signIn.signedIn;
     $('requestAccess').hidden = !signIn.signUp || signIn.signedIn;
     $('page-limited').hidden = !limited || page === 'about';
     document.querySelectorAll('.nav nav a[href="#history"], .nav nav a[href="#alerts"]').forEach(link => { link.hidden = limited; });
+}
+
+// The way to Cognito's own sign-in pages
+function renderSignIn() {
+    renderAlone('Sign in', 'Use the account the project team gave you. What you see depends on your role.');
+    setText('signInHelp', signIn.signUp ? 'Forgot your password? Choose “Forgot your password?” on the next page. No account yet? Request access first.'
+        : 'Forgot your password, or no account yet? Ask the project team. Accounts are not self-service.');
 }
 
 // The form to ask for an account
@@ -268,15 +362,20 @@ function renderRequest() {
             }
         });
     }
+    renderAlone(...requestHeading);
+}
+
+// A page with its own heading and without any reading
+function renderAlone(headline, detail) {
     PAGES.forEach(name => { $(`page-${name}`).hidden = true; });
     $('page-limited').hidden = true;
     document.body.dataset.theme = 'quiet';
-    document.body.dataset.page = 'request';
+    document.body.dataset.page = page;
     if (places) places.renderMenu('');
     document.querySelectorAll('.nav nav a').forEach(link => link.removeAttribute('aria-current'));
-    setText('headline', requestHeading[0]);
-    setText('detail', requestHeading[1]);
-    document.title = `${requestHeading[0]} | Agni Guard`;
+    setText('headline', headline);
+    setText('detail', detail);
+    document.title = `${headline} | Agni Guard`;
     ['callContact', 'toLive', 'notice'].forEach(id => { $(id).hidden = true; });
     AgniScene.update({ nodes: [], page, loaded: false });
     tick();
@@ -304,9 +403,7 @@ function renderPlaces(now) {
     if (head.stage) $('stageLine').replaceChildren(el('i', { class: 'dot', 'data-stage': AgniRegions.STAGES[head.stage].key }), AgniRegions.STAGES[head.stage].name);
     $('hero').classList.toggle('done', Boolean(head.done));
     $('toLive').hidden = true;
-    const call = $('callContact');
-    call.hidden = !(head.call && CONFIG.SITE_CONTACT_PHONE);
-    if (CONFIG.SITE_CONTACT_PHONE) call.href = `tel:${CONFIG.SITE_CONTACT_PHONE}`;
+    renderCall(head.call);
     $('notice').hidden = !(stale && head.urgent);
     if (stale) setText('notice', `This page hasn’t been updated since ${S.formatTime(placesRefresh, now)}.`);
     AgniScene.update({ nodes: [], page, loaded: false });
@@ -402,9 +499,9 @@ function renderHeading(now, open) {
     // A warning is visible on every page
     $('toLive').hidden = page === 'live' || !site.urgent;
     setText('toLive', site.headline);
-    const call = $('callContact');
-    call.hidden = !(page === 'live' && site.urgent && CONFIG.SITE_CONTACT_PHONE);
-    if (CONFIG.SITE_CONTACT_PHONE) call.href = `tel:${CONFIG.SITE_CONTACT_PHONE}`;
+    const [worst] = S.sortByRisk(nodes);
+    // Also when a site is silent, because then somebody has to go and look
+    renderCall(page === 'live' && worst && (site.urgent || site.theme === 'lost') && siteDetails.get(worst.site)?.contact);
 }
 
 // Runs every second, for the parts that count time
@@ -425,6 +522,7 @@ function tick() {
 // ── Live page ─────────────────────────────────────────
 function choose(key) {
     view = key;
+    showDetails();
 }
 
 function renderLive(now) {
@@ -459,16 +557,22 @@ function renderAllNodes(now) {
         });
 
     renderList($('nodeTable'), sorted, node => node.key,
-        node => el('tr', {}, el('th', { scope: 'row' }, el('i', { class: 'dot' }), `Node ${node.label}`), ...[1, 2, 3, 4, 5].map(() => el('td'))),
+        node => el('tr', {}, el('th', { scope: 'row' }, el('i', { class: 'dot' }), `Node ${node.label}`), el('td', { class: 'less', 'data-extra': '' }), el('td', { class: 'less', 'data-extra': '' }), el('td'), el('td', { class: 'less' }), el('td', { class: 'less' }), el('td'), el('td')),
         (row, node) => {
             const { reading } = node;
             row.dataset.stage = node.online ? node.stage.key : 'offline';
-            const cells = !reading ? ['No readings yet', '', '', '', ''] : [
+            const cells = !reading ? ['', '', 'No readings yet', '', '', '', ''] : [
+                node.online ? node.stage.name : `Silent, was ${node.stage.name}`, String(Math.round(reading.riskScore)),
                 `${Math.round(reading.pm25)} µg/m³`, `${reading.tempFused.toFixed(1)} °C`, `${Math.round(reading.humidityFused)}%`,
                 `${S.formatCharge(reading)}${S.isLow(reading) ? ', low' : ''}`, `${S.formatAge(now - reading.time)} ago`
             ];
-            cells.forEach((text, i) => (i < 4 ? setValue : setText)(row.children[i + 1], text));
+            cells.forEach((text, i) => (i < 6 ? setValue : setText)(row.children[i + 1], text));
         });
+    document.querySelectorAll('.nodes [data-extra]').forEach(cell => { cell.hidden = !places; });
+
+    const trend = places ? S.describeTrend(nodes, rows, now) : '';
+    $('trend').hidden = !trend;
+    setText('trend', trend);
 
     AgniCharts.drawKey($('siteChartKey'), nodes);
     AgniCharts.draw($('siteChart'), { nodes, rows, measure: 'risk', start: now - S.DAY, now, label: `Fire risk of each node over the last 24 hours. ${S.describeSiteRisk(nodes)}` });
@@ -483,7 +587,7 @@ function renderAllNodes(now) {
 }
 
 function openNode(key) {
-    view = key;
+    choose(key);
     render();
     $('nodeSwitch').scrollIntoView({ block: 'start' });
 }
@@ -499,6 +603,12 @@ function renderRows(id, items, quiet = false) {
 
 function renderNode(node, now) {
     const { reading } = node;
+    const where = places && AgniRegions.describeWhere(siteDetails.get(node.site), node.id);
+    $('whereSection').hidden = !where;
+    if (where) {
+        renderRows('where', where.rows, true);
+        $('whereMap').href = where.mapUrl;
+    }
     $('gaugeSection').hidden = $('equipmentSection').hidden = !reading;
     // Values of another node are not a change, so start clean
     if ($('nodeView').dataset.node !== node.key) {
@@ -542,7 +652,7 @@ function renderHistory(now) {
         : `The ${measure === 'gas' ? 'lowest' : 'highest'} value was ${format(peak[field])}, at Node ${peak.label}, ${S.formatTime(peak.time, now)}. Gaps mean a node was silent.`);
     $('download').disabled = !shown.length;
     AgniCharts.drawKey($('historyKey'), nodes);
-    AgniCharts.draw($('historyChart'), { nodes, rows, measure, start, now, label: `${name} of each node. ${$('historyNote').textContent}` });
+    AgniCharts.draw($('historyChart'), { nodes, rows, measure, start, now, peak: places ? peak : null, label: `${name} of each node. ${$('historyNote').textContent}` });
 
     renderList($('days'), S.dailySummary(rows, start, now), day => day.day,
         () => el('tr', {}, el('th', { scope: 'row' }), el('td', {}, el('i', { class: 'dot' }), el('span')), el('td'), el('td'), el('td')),
@@ -597,7 +707,11 @@ function choosePage() {
         page = 'request';
         return;
     }
-    const place = places && AgniRegions.findPage(name, { role: signIn.role, site: signIn.site, full: signIn.view === 'full', examples: places.examples });
+    if (name === 'sign-in' && signIn.required && !signIn.signedIn) {
+        page = 'sign-in';
+        return;
+    }
+    const place = places && AgniRegions.isOutside(name, signIn) ? { name: 'noAccess' } : places && AgniRegions.findPage(name, { role: signIn.role, site: signIn.site, full: signIn.view === 'full', examples: places.examples });
     if (place) places.open(place);
     page = place ? 'places' : PAGES.includes(name) ? name : 'live';
 }
@@ -627,7 +741,8 @@ function stop() {
 
 AgniScene.onChoose = openNode;
 $('download').addEventListener('click', downloadCsv);
-$('signIn').addEventListener('click', () => signIn.start('user'));
+$('signIn').addEventListener('click', () => { location.hash = 'sign-in'; });
+$('signInUser').addEventListener('click', () => signIn.start('user'));
 $('signInAdmin').addEventListener('click', () => signIn.start('admin'));
 $('requestAccess').addEventListener('click', () => { location.hash = 'request-access'; });
 $('signOut').addEventListener('click', () => signIn.end());

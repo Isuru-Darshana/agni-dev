@@ -1,0 +1,11 @@
+{
+  "people": [
+    { "name": "Isuru Darshana Indrajith", "part": "Project lead, cloud and DevOps" },
+    { "name": "Himan Michael", "part": "Firmware" },
+    { "name": "Piyas Mohammed", "part": "LoRa and web" },
+    { "name": "Ashinika Thathsarani", "part": "Radio link calculations" },
+    { "name": "Prof. T. L. Weerawardane", "part": "Supervisor" },
+    { "name": "Mr. S. A. N. Kulasinghe", "part": "Supervisor" }
+  ],
+  "award": "Best Paper, KDU IGNITE symposium, 2026"
+}

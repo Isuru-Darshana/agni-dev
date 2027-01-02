@@ -7,6 +7,7 @@ function makeTable() {
   const items = new Map();
   const keyOf = ({ pk, sk }) => `${pk}|${sk}`;
   const passes = ({ Item, ConditionExpression, ExpressionAttributeValues: values = {} }) => {
+    if (ConditionExpression === undefined) return true;
     const old = items.get(keyOf(Item));
     if (ConditionExpression === 'attribute_not_exists(pk)') return !old;
     if (ConditionExpression === 'savedAt = :savedAt') return Boolean(old) && old.savedAt === values[':savedAt'];

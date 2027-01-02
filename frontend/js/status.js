@@ -359,6 +359,19 @@ const AgniStatus = (() => {
             : `${nameNodes(online)} ${online.length > 1 ? 'are' : 'is'} in the lowest zone. Faded bars show the last known score of silent nodes.`;
     }
 
+    // Which node rose first in the last day, of those that are still up. '' while none is.
+    function describeTrend(nodes, rows, now) {
+        const rises = nodes.filter(node => node.online && node.stage.level > 0).map(node => {
+            const readings = rows.filter(row => row.key === node.key && row.online && row.time >= now - DAY);
+            const calm = readings.findLastIndex(row => stageOf(row).level === 0);
+            return { node, time: readings.at(calm + 1)?.time };
+        }).filter(({ time }) => time).sort((a, b) => a.time - b.time);
+        const [first, ...others] = rises;
+        if (!first) return '';
+        if (!others.length) return nodes.length > 1 ? `Only Node ${first.node.label} has risen.` : '';
+        return `Node ${first.node.label} rose first. ${nameNodes(others.map(({ node }) => node))} started to rise after it.`;
+    }
+
     // Worst first: stage, then score. Silent nodes come after reporting ones, unless they were lost at a high stage.
     function sortByRisk(nodes) {
         const rank = node => !node.reading ? -1 : node.online || node.stage.level >= 2 ? node.stage.level + 1 : 0;
@@ -510,7 +523,7 @@ const AgniStatus = (() => {
     return {
         SETTINGS, STAGES, MINUTE, DAY, prepare, merge, stageOf, offlineAfter, buildNodes, describeSite, describeSiteRisk, sortByRisk, siteFigures, describeWind,
         describePublic, describeStatusLevel,
-        listEvents, listAlerts, dailySummary, startOfDay, describeReadings, describeEquipment, toCsv, formatCharge, isLow, formatTime, formatAge, formatDuration
+        describeTrend, listEvents, listAlerts, dailySummary, startOfDay, describeReadings, describeEquipment, toCsv, formatCharge, isLow, formatTime, formatAge, formatDuration
     };
 })();
 

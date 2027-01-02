@@ -13,6 +13,9 @@ module "iam" {
   aws_region   = var.aws_region
 
   structure_table_arn = module.structure.table_arn
+
+  user_admin_enabled = var.user_admin_enabled
+  users_pool_arn     = module.cognito.users_pool_arn
 }
 
 module "structure" {
@@ -60,6 +63,7 @@ module "ecs" {
   structure_settings = {
     HIERARCHY_ENABLED     = tostring(var.hierarchy_enabled)
     EXAMPLE_SITES_ENABLED = tostring(var.example_sites_enabled)
+    USER_ADMIN_ENABLED    = tostring(var.user_admin_enabled)
     STRUCTURE_TABLE       = module.structure.table_name
   }
 }

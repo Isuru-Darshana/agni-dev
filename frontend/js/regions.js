@@ -54,7 +54,8 @@ const AgniRegions = (() => {
     const markHeading = (text, example) => (example ? { ...text, urgent: false, headline: `Example: ${text.headline}` } : text);
 
     // ── Regions, villages and sites in a list ─────────
-    const nodeName = (site, node) => `${site}-${String(node).padStart(2, '0')}`;
+    const CENTRAL = 'central'; // As in backend/structure.js
+    const nodeName = (site, node) => (node === CENTRAL ? `${site} central node` : `${site}-${String(node).padStart(2, '0')}`);
 
     // worst: { site, siteName, node, stage, state } of the node that decides the stage
     function describeWorst(worst, full) {
@@ -119,6 +120,58 @@ const AgniRegions = (() => {
         return say(`${start} ${name}`, `${spot.readings ? `The fire risk is ${Math.round(spot.readings.riskScore)} out of 100. ` : ''}${advice}`);
     }
 
+    // What to check at a site that has never sent anything
+    const CHECKS = [
+        ['Power', 'The central node has power.'], ['Site Wi-Fi', 'The site Wi-Fi is on and the central node is connected.'],
+        ['Radio', 'The nodes are switched on and within range of the central node.']
+    ];
+    const listChecks = site => (site.stage === 'WAITING' && !site.counts.nodesReporting && !site.lastCheckIn ? CHECKS : []);
+
+    const isNumber = value => Number.isFinite(value);
+    // '' when the newest reading has no wind
+    const describeWind = wind => (wind && isNumber(wind.windMs) ? `${wind.windMs.toFixed(1)} m/s${isNumber(wind.windGustMs) ? `, gust ${wind.windGustMs.toFixed(1)} m/s` : ''}` : '');
+
+    // ── Where the nodes are ───────────────────────────
+    const showCoordinates = ({ lat, lon }) => `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+
+    // Every node of a site and its central node. Coordinates are only there for those who see readings.
+    function listPlaces(site) {
+        const live = site.counts.nodesReporting > 0;
+        const spots = spotsOf(site).map(spot => ({
+            name: isFull(site) ? nodeName(site.code, spot.node) : spotName(site, spot), note: spot.place || '', position: spot.position || null, mapUrl: spot.mapUrl || null, stage: spot.stage,
+            state: spot.state === 'SILENT' ? 'No signal, last known position' : spot.state === 'WAITING' ? STATES.WAITING : STAGES[spot.stage].name
+        }));
+        const { position = null, mapUrl = null } = site.central || {};
+        return [...spots, { name: 'Central node', note: '', position, mapUrl, stage: live ? 'NORMAL' : 'NO SIGNAL', state: live ? 'Receiving' : 'Not responding' }];
+    }
+
+    // Where each pin goes on the preview, from 0 to 1. Keeps the true shape, with north at the top.
+    function layoutPins(places) {
+        const placed = places.filter(({ position }) => position);
+        if (!placed.length) return [];
+        const shrink = Math.cos(placed[0].position.lat * Math.PI / 180); // A degree east is shorter than a degree north
+        const points = placed.map(place => ({ place, x: place.position.lon * shrink, y: -place.position.lat }));
+        const middle = key => (Math.min(...points.map(point => point[key])) + Math.max(...points.map(point => point[key]))) / 2;
+        const [midX, midY] = [middle('x'), middle('y')];
+        const reach = Math.max(...points.map(({ x, y }) => Math.max(Math.abs(x - midX), Math.abs(y - midY)))) || 1;
+        return points.map(({ place, x, y }) => ({ place, left: 0.5 + (x - midX) / reach * 0.3, top: 0.5 + (y - midY) / reach * 0.3 }));
+    }
+
+    // The position of one node, for the Live page. site is from the backend, or undefined while it is loading.
+    function describeWhere(site, number) {
+        const spot = site && isFull(site) && site.nodes.find(({ node }) => node === number);
+        if (!spot || !spot.position) return null;
+        return {
+            mapUrl: spot.mapUrl,
+            rows: [{ name: 'Position', meaning: 'Saved when it was installed', value: showCoordinates(spot.position) },
+                { name: 'Height above sea', meaning: 'From the phone GPS', value: `${spot.position.height} m` }]
+        };
+    }
+
+    const GOOD_ACCURACY = 10;
+    const describeAccuracy = metres => (metres <= GOOD_ACCURACY ? `±${Math.round(metres)} m, good`
+        : `±${Math.round(metres)} m, too rough. Wait a minute in the open and tap again.`);
+
     // ── Responses ─────────────────────────────────────
     const ALL_STATES = ['Seen', 'On the way', 'Arrived', 'Fire confirmed', 'False alarm', 'Handed over'].map(state => [state, state]);
     // For a landowner, somebody else arrived
@@ -130,6 +183,14 @@ const AgniRegions = (() => {
         time: clock(response.time, now), title: statesFor(response.role).find(([state]) => state === response.state)[1], who: whoOf(response), note: response.note
     });
 
+    // stages: when the sensors changed a stage. Returns what to write for both kinds, newest first.
+    const describeLog = (responses, stages, now, full) => [
+        ...responses.map(response => ({ at: response.time, ...describeResponse(response, now) })),
+        ...stages.map(({ time, node, stage }) => ({
+            at: time, time: clock(time, now), title: `Stage changed to ${STAGES[stage].name}`, who: 'System', note: `${full ? 'Node' : 'Location'} ${node}. Sensor reading, not a person.`
+        }))
+    ].sort((a, b) => b.at.localeCompare(a.at));
+
     // What a landowner most wants to know: the newest word from anyone else in the last day
     function describeHelp(responses, now) {
         const last = responses.find(({ role, time }) => role !== 'landowner' && now - Date.parse(time) <= DAY);
@@ -137,8 +198,8 @@ const AgniRegions = (() => {
     }
 
     // ── Node positions ────────────────────────────────
-    const describePosition = ({ lat, lon, height, roleName, first, distanceMetres }) =>
-        `set to ${lat}, ${lon}, ${height} m by ${roleName}. ${first ? 'First position.' : `Moved ${distanceMetres} m from the old position.`}`;
+    const describePosition = ({ lat, lon, height, roleName, first, distanceMetres, note }) =>
+        `set to ${lat}, ${lon}, ${height} m by ${roleName}. ${first ? 'First position.' : `Moved ${distanceMetres} m from the old position.`}${note ? ` Note: ${note}` : ''}`;
 
     function toNumber(text) {
         const clean = text.trim().replace(',', '.');
@@ -148,7 +209,8 @@ const AgniRegions = (() => {
     // ── Addresses ─────────────────────────────────────
     const PAGES = {
         regions: ['admin', 'primary', 'secondary', null], region: ['admin', 'primary', 'secondary'], village: ['admin', 'primary', 'secondary'],
-        site: ['admin', 'primary', 'secondary'], updates: ['admin', 'primary', 'secondary', 'landowner'], structure: ['admin'], positions: ['installer']
+        site: ['admin', 'primary', 'secondary'], updates: ['admin', 'primary', 'secondary', 'landowner'], structure: ['admin'], positions: ['installer'],
+        map: ['admin', 'primary', 'secondary'], users: ['admin']
     };
 
     // Returns { name, id } for an address below #, or null when one of the older pages handles it.
@@ -162,12 +224,20 @@ const AgniRegions = (() => {
         const sub = ['update', 'sent'].includes(step) ? step : 'site';
         if (role === 'landowner' && name !== 'updates') return { name: name === 'site' && id === site ? sub : 'site', id: site };
         if (role === 'installer') return { name: 'positions' };
+        if (fine && name === 'map' && /^[A-Za-z0-9]+$/.test(id || '') && !isExample(id)) return { name, id };
         if (!fine || (needsId && !/^[A-Za-z0-9-]+$/.test(id || ''))) return { name: 'regions' };
         if (needsId && isExample(id)) return examples ? { name, id } : { name: 'regions' };
         return needsId ? { name: name === 'site' ? sub : name, id } : { name };
     }
 
+    // A landowner who opens another site gets told so. It says the same for a site that does not exist.
+    function isOutside(hash, { role, site }) {
+        const [name, id] = hash.split('/');
+        return role === 'landowner' && name === 'site' && Boolean(id) && id !== site;
+    }
+
     return {
+        CENTRAL, listChecks, describeWind, showCoordinates, listPlaces, layoutPins, describeWhere, describeAccuracy, describeLog, isOutside,
         MAP, LK_PATH, STAGES, STATES, isExample, markHeading, project, layoutMap, themeOf, needsLook, sortByStage, describeWorst, describeList, describePublicRegions,
         isFull, spotsOf, spotName, nodeName, describeSite, statesFor, describeResponse, describeHelp, describePosition, toNumber, findPage, clock
     };

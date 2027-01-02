@@ -79,6 +79,8 @@ const AgniSignIn = (() => {
             get site() { return account.site; },
             // Whether the backend has regions, villages and sites switched on
             get hierarchy() { return Boolean(config && config.hierarchyEnabled); },
+            // Whether an admin may change accounts from the page
+            get usersEnabled() { return Boolean(config && config.usersEnabled); },
             // Where a request for an account goes, or null while sign-up is closed
             get signUp() { return (config && config.signUp) || null; },
             fetch: fetchWithToken,

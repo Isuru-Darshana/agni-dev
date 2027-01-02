@@ -20,6 +20,9 @@ const isLat = value => isBetween(value, 5, 10.5);
 const isLon = value => isBetween(value, 79, 82.5);
 // A phone can give a height well below zero at the coast, because it measures from a smooth model of the Earth
 const isHeight = value => isBetween(value, -150, 3000);
+// A phone number with its country code
+const isPhone = value => typeof value === 'string' && /^\+[1-9]\d{7,14}$/.test(value);
+const CENTRAL = 'central'; // Stands in for the number of a central node
 const isMapPosition = value => Array.isArray(value) && value.length === 2 && isLat(value[0]) && isLon(value[1]);
 
 // ── The file ──────────────────────────────────────────
@@ -114,7 +117,12 @@ function merge(file, additions = [], positions = []) {
   [['REGION', addRegion], ['VILLAGE', addVillage], ['SITE', addSite], ['NODE', addNode]].forEach(([type, add]) =>
     additions.filter(item => item.type === type && !isExample(item.code || item.id)).forEach(add));
 
+  additions.filter(({ type }) => type === 'CONTACT').forEach(({ site: code, phone }) => {
+    if (sites.has(code)) sites.get(code).contact = phone;
+  });
+
   positions.forEach(({ site: code, node, lat, lon, height }) => {
+    if (node === CENTRAL && sites.has(code)) sites.get(code).central = { lat, lon, height };
     const found = sites.has(code) && sites.get(code).nodes.find(item => item.node === node);
     if (found) found.position = { lat, lon, height };
   });
@@ -208,4 +216,4 @@ function distanceMetres(a, b) {
   return 2 * 6371008.8 * Math.asin(Math.sqrt(h));
 }
 
-module.exports = { validate, merge, buildTree, worstStage, distanceMetres, nodeName, isCode, isName, isNode, isLat, isLon, isHeight, isMapPosition, isExample, MAX_NODE };
+module.exports = { validate, merge, buildTree, worstStage, distanceMetres, nodeName, isCode, isName, isNode, isLat, isLon, isHeight, isMapPosition, isPhone, isExample, MAX_NODE, CENTRAL };

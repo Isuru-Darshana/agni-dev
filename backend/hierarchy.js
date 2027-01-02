@@ -5,6 +5,8 @@ const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const S = require('./structure');
 const { createStore } = require('./store');
 const { createExamples, markExamples } = require('./examples');
+const { createUsers } = require('./users');
+const team = require('./team.json');
 
 const ROLE_NAMES = new Map([
   ['admin', 'Project team'], ['primary', 'Forest Department'], ['secondary', 'Police or fire brigade'], ['landowner', 'Landowner'], ['installer', 'Installer']
@@ -16,7 +18,7 @@ const LANDOWNER_STATES = ['Seen', 'Arrived', 'Fire confirmed', 'False alarm'];
 const MAX_NOTE = 200;
 const CONFIRM_ABOVE_METRES = 100;
 const BODY_LIMIT = '2kb';
-const NEW_PATHS = /^\/(public\/regions|regions|villages|sites|nodes|admin|examples)(\/|$)/i;
+const NEW_PATHS = /^\/(public\/regions|public\/team|regions|villages|sites|nodes|admin|examples)(\/|$)/i;
 const SITE_NOTE = 'The site code must match the SITE_ID that the firmware of this site is built with. Landowners also need the sign-in group of the site.';
 
 // An answer other than success
@@ -47,6 +49,12 @@ const optional = check => value => value === undefined || check(value);
 const isText = value => typeof value === 'string';
 // \p{Cc} are control characters. A line break is fine in a note.
 const isNote = value => isText(value) && value.trim().length <= MAX_NOTE && !/\p{Cc}/u.test(value.replace(/\r?\n/g, ' '));
+function isEmail(value) {
+  if (!isText(value) || value.length > 254 || /\s/.test(value)) return false;
+  const [user, domain = '', ...rest] = value.split('@');
+  const parts = domain.split('.');
+  return Boolean(user) && !rest.length && parts.length > 1 && parts.every(Boolean);
+}
 const NAME_RULE = ['name', S.isName, 'Give a name of 2 to 60 letters or digits'];
 
 function makeId(name) {
@@ -65,7 +73,15 @@ const listVillage = village => ({ id: village.id, name: village.name, ...summary
 const listRegion = region => ({ id: region.id, name: region.name, mapPosition: region.mapPosition, ...summary(region) });
 const nameOf = ({ id, name }) => ({ id, name });
 const showRegion = region => ({ ...listRegion(region), villages: region.villages.map(listVillage) });
-const showVillage = village => ({ ...listVillage(village), region: nameOf(village.region), sites: village.sites.map(listSite) });
+// Wind is a reading, so it is only for those who see readings
+function newestWind({ nodes }) {
+  const newest = nodes.filter(node => node.state === 'REPORTING').reduce((a, b) => (a && a.lastCheckIn >= b.lastCheckIn ? a : b), null);
+  return newest ? { windMs: newest.reading.windMs, windGustMs: newest.reading.windGustMs } : { windMs: null, windGustMs: null };
+}
+const showVillage = (village, role) => ({
+  ...listVillage(village), region: nameOf(village.region),
+  sites: village.sites.map(site => ({ ...listSite(site), ...(FULL_VIEW.includes(role) && { wind: newestWind(site) }) }))
+});
 
 function showFullNode({ id, node, place, position, stage, state, lastStage, lastCheckIn, reading }) {
   return {
@@ -80,7 +96,9 @@ function showFullNode({ id, node, place, position, stage, state, lastStage, last
 function showSite(site, role) {
   const base = {
     code: site.code, name: site.name, village: nameOf(site.village), region: nameOf(site.region),
-    stage: site.stage, lastCheckIn: toTime(site.lastCheckIn), counts: site.counts
+    stage: site.stage, lastCheckIn: toTime(site.lastCheckIn), counts: site.counts,
+    ...(site.contact && role !== 'secondary' && { contact: site.contact }),
+    ...(site.central && role !== 'landowner' && { central: { mapUrl: mapUrl(site.central), ...(FULL_VIEW.includes(role) && { position: site.central }) } })
   };
   if (FULL_VIEW.includes(role)) return { ...base, level: 'full', nodes: site.nodes.map(showFullNode) };
   return {
@@ -93,7 +111,7 @@ function showSite(site, role) {
 // User IDs are kept in the table but not shown
 const showResponse = ({ time, state, note, role, organisation }) => ({ time, state, note, role, roleName: ROLE_NAMES.get(role), organisation });
 
-// options: structure and store for tests, getAuth, readNodes (every node in the sheet) and the limits below
+// options: structure and store for tests, getAuth, readNodes (every node in the sheet), readStageChanges (of one site) and the limits below
 function createHierarchy(env, options) {
   const value = (env.HIERARCHY_ENABLED || 'false').toLowerCase();
   if (!['true', 'false'].includes(value)) throw new Error('HIERARCHY_ENABLED must be true or false');
@@ -103,17 +121,20 @@ function createHierarchy(env, options) {
       publicConfig: {},
       handle: (req, res, next) => (NEW_PATHS.test(req.path) ? res.status(404).json({ error: 'Route not found' }) : next()),
       isExampleSite: () => false,
-      isKnownRow: async () => () => true
+      isKnownRow: async () => () => true,
+      publicNames: async () => null,
+      noteSignIn: async () => {}
     };
   }
   if (!env.STRUCTURE_TABLE) throw new Error('HIERARCHY_ENABLED is true, but STRUCTURE_TABLE is not set');
 
   const {
     structure: file = require('./structure.json'), store = createStore(env.STRUCTURE_TABLE, env.AWS_REGION || 'ap-south-1'),
-    getAuth, readNodes, requestsPerMinute = 600, writesPerMinute = 20, structureCacheMs = 15000
+    getAuth, readNodes, readStageChanges, requestsPerMinute = 600, writesPerMinute = 20, structureCacheMs = 15000
   } = options;
   S.validate(file);
   const examples = createExamples(env);
+  const users = createUsers(env);
 
   // ── The structure, from the file and the table ──────
   let cached = null;
@@ -192,14 +213,17 @@ function createHierarchy(env, options) {
 
   sendExamples('/regions', ({ regions }) => regions.map(listRegion));
   sendExamples('/regions/:id', ({ regions }, req) => showRegion(pick(new Map(regions.map(item => [item.id, item])), req.params.id, true)));
-  sendExamples('/villages/:id', ({ villages }, req) => showVillage(pick(villages, req.params.id, true)));
+  sendExamples('/villages/:id', ({ villages }, req) => showVillage(pick(villages, req.params.id, true), req.user.role));
   sendExamples('/sites/:code', ({ sites }, req) => showSite(pick(sites, req.params.code, true), req.user.role));
 
-  // ── Public: regions only ────────────────────────────
+  // ── Public: regions and the team ────────────────────
   router.get('/public/regions', perVisitor, noStore, run(async (req, res) => {
     const { regions } = await getTree(false);
     res.json(regions.map(({ id, name, stage, lastCheckIn, mapPosition }) => ({ id, name, stage, lastUpdate: toTime(lastCheckIn), mapPosition })));
   }));
+
+  // Who made this, for the page About. Not in the page itself, so that it is nowhere to be read while this is off.
+  router.get('/public/team', perVisitor, (req, res) => res.json(team));
 
   // ── Reading ─────────────────────────────────────────
   router.get('/regions', perVisitor, reading(ALL_SITES), run(async (req, res) => {
@@ -217,7 +241,7 @@ function createHierarchy(env, options) {
 
   router.get('/villages/:id', perVisitor, reading(EVERYONE), run(async (req, res) => {
     const village = pick((await getTree(false)).villages, req.params.id, maySeeAll(req));
-    res.json(showVillage(village));
+    res.json(showVillage(village, req.user.role));
   }));
 
   // Every site in one list, for the phone page of responders
@@ -229,6 +253,14 @@ function createHierarchy(env, options) {
   router.get('/sites/:code', perVisitor, reading(EVERYONE), run(async (req, res) => {
     const { code } = req.params;
     res.json(showSite(pick((await getTree(false)).sites, code, maySeeSite(req, code)), req.user.role));
+  }));
+
+  // When the sensors changed the stage of a node, for the log of a site. Level only, so every role may see it.
+  router.get('/sites/:code/stages', perVisitor, reading(EVERYONE), run(async (req, res) => {
+    const { code } = await findSite(req);
+    const changes = await readStageChanges(code);
+    if (!changes) throw new Refusal(503, 'Service initializing');
+    res.json(changes.map(({ time, node, stage }) => ({ time: toTime(time), node, stage })));
   }));
 
   // ── Responses. They never change a stage and never close an alert: only the sensors do that ──
@@ -254,7 +286,7 @@ function createHierarchy(env, options) {
   // ── Node positions ──────────────────────────────────
   const findNode = (structure, { site: code, node: number }) => {
     const site = structure.sites.get(code);
-    const node = site && site.nodes.find(item => String(item.node) === number);
+    const node = site && (number === S.CENTRAL ? { node: number, position: site.central || null } : site.nodes.find(item => String(item.node) === number));
     if (!node) throw notFound();
     return { site, node };
   };
@@ -267,18 +299,19 @@ function createHierarchy(env, options) {
 
   router.get('/nodes/:site/:node/position', perVisitor, reading(['admin']), run(async (req, res) => {
     const { site, node } = findNode(await getStructure(), req.params);
-    res.json((await store.positionHistory(site.code, node.node)).map(({ savedAt, lat, lon, height, first, distanceMetres, role, organisation, userId }) =>
-      ({ time: savedAt, lat, lon, height, first, distanceMetres, role, roleName: ROLE_NAMES.get(role), organisation, userId })));
+    res.json((await store.positionHistory(site.code, node.node)).map(({ savedAt, lat, lon, height, first, distanceMetres, note, role, organisation, userId }) =>
+      ({ time: savedAt, lat, lon, height, first, distanceMetres, ...(note && { note }), role, roleName: ROLE_NAMES.get(role), organisation, userId })));
   }));
 
   router.post('/nodes/:site/:node/position', perVisitor, writing(['admin', 'installer']), run(async (req, res) => {
     refuseExample(req, req.params.site);
     const { site, node } = findNode(await readStructure(), req.params);
-    const { confirm, ...position } = readBody(req.body, [
+    const { confirm, note = '', ...position } = readBody(req.body, [
       ['lat', S.isLat, 'Latitude must be a number from 5 to 10.5, which covers Sri Lanka'],
       ['lon', S.isLon, 'Longitude must be a number from 79 to 82.5, which covers Sri Lanka'],
       ['height', S.isHeight, 'Height above sea is needed, in metres'],
-      ['confirm', optional(item => typeof item === 'boolean'), 'confirm must be true or false']
+      ['confirm', optional(item => typeof item === 'boolean'), 'confirm must be true or false'],
+      ['note', optional(isNote), `A note is plain text of at most ${MAX_NOTE} characters`]
     ]);
     const previous = await store.position(site.code, node.node);
     const old = previous || node.position; // The file can hold a position as well
@@ -288,7 +321,7 @@ function createHierarchy(env, options) {
       throw new Refusal(409, `This is ${distanceMetres} m from the saved position. Press Save position again to confirm the move.`, { needsConfirm: true, distanceMetres });
     }
     const entry = {
-      site: site.code, node: node.node, ...position, savedAt: new Date().toISOString(), first: !old, distanceMetres,
+      site: site.code, node: node.node, ...position, savedAt: new Date().toISOString(), first: !old, distanceMetres, ...(note.trim() && { note: note.trim() }),
       role: req.user.role, organisation: req.account.organisation, userId: req.account.id
     };
     await save(() => store.savePosition(entry, previous), 'Someone else just saved this position. Check it and try again');
@@ -301,8 +334,8 @@ function createHierarchy(env, options) {
     res.json({
       regions: regions.map(({ id, name, mapPosition, villages }) => ({
         id, name, mapPosition, villages: villages.map(village => ({
-          ...nameOf(village), sites: village.sites.map(({ code, name: siteName, nodes }) => ({
-            code, name: siteName, nodes: nodes.map(({ node, place, position }) => ({ id: S.nodeName(code, node), node, place, position }))
+          ...nameOf(village), sites: village.sites.map(({ code, name: siteName, contact, central, nodes }) => ({
+            code, name: siteName, ...(contact && { contact }), ...(central && { central }), nodes: nodes.map(({ node, place, position }) => ({ id: S.nodeName(code, node), node, place, position }))
           }))
         }))
       }))
@@ -359,6 +392,58 @@ function createHierarchy(env, options) {
     });
   }));
 
+  // Whom to call about a site. For the project team, the Forest Department and the landowner, never for visitors. null takes it away.
+  router.post('/admin/contacts', perVisitor, writing(['admin']), run(async (req, res) => {
+    const { site, phone } = readBody(req.body, [
+      ['site', isText, 'Choose the site of this contact'], ['phone', item => item === null || S.isPhone(item), 'Give a phone number with its country code, such as +94771234567']
+    ]);
+    refuseExample(req, site);
+    if (!(await readStructure()).sites.has(site)) throw new Refusal(400, 'Choose a site that exists');
+    await save(() => store.setContact({ site, phone, ...addedBy(req) }));
+    res.status(201).json({ site, phone });
+  }));
+
+  // ── Accounts, for admins ────────────────────────────
+  const whenOn = (req, res, next) => next(users.enabled ? undefined : notFound());
+  const ROLE_RULE = ['role', item => ['none', ...users.roles].includes(item), 'Choose a role'];
+  const SITE_RULE = ['site', optional(isText), 'Choose a site'];
+
+  // Refuses access that could not work, before anything is changed
+  async function checkAccess({ role, site }) {
+    if (role === 'landowner' && !(await readStructure()).sites.has(site)) throw new Refusal(400, 'Choose the site of this landowner');
+    if (role !== 'landowner' && site !== undefined) throw new Refusal(400, 'Only a landowner has a site');
+    if (!await users.hasGroups({ role, site })) throw new Refusal(409, 'The sign-in group for this is not set up yet. Add the site to site_ids in Terraform first.');
+  }
+  // Logged first, so that no change can happen without a trace
+  const logAccess = (req, user, { role, site = null }) => store.addAccessChange({ time: new Date().toISOString(), user, role, site, changedBy: req.account.id });
+
+  router.get('/admin/users', perVisitor, reading(['admin']), whenOn, run(async (req, res) => {
+    const [accounts, signIns] = await Promise.all([users.list(), store.signIns()]);
+    const seen = new Map(signIns.map(({ user, time }) => [user, time]));
+    res.json(accounts.map(account => ({ ...account, lastSignIn: seen.get(account.id) || null })));
+  }));
+
+  router.post('/admin/users', perVisitor, writing(['admin']), whenOn, run(async (req, res) => {
+    const { email, name, ...access } = readBody(req.body, [['email', isEmail, 'Give a full email address'], NAME_RULE, ROLE_RULE, SITE_RULE]);
+    await checkAccess(access);
+    const id = await users.create({ email, name });
+    if (!id) throw new Refusal(409, 'There is already an account with this email');
+    await logAccess(req, id, access);
+    await users.setAccess(id, access);
+    res.status(201).json({ id, email, name, role: access.role, site: access.site || null });
+  }));
+
+  router.post('/admin/users/:id/access', perVisitor, writing(['admin']), whenOn, run(async (req, res) => {
+    const access = readBody(req.body, [ROLE_RULE, SITE_RULE]);
+    const account = (await users.list()).find(({ id }) => id === req.params.id);
+    if (!account) throw notFound();
+    if (!account.confirmed && access.role !== 'none') throw new Refusal(409, 'This person has not confirmed the email address yet');
+    await checkAccess(access);
+    await logAccess(req, account.id, access);
+    await users.setAccess(account.id, access);
+    res.status(201).json({ id: account.id, role: access.role, site: access.site || null });
+  }));
+
   // ── Refusals and failures ───────────────────────────
   // Express knows an error handler by its four parameters
   // eslint-disable-next-line no-unused-vars
@@ -372,7 +457,7 @@ function createHierarchy(env, options) {
 
   return {
     enabled: true,
-    publicConfig: { hierarchyEnabled: true },
+    publicConfig: { hierarchyEnabled: true, ...(users.enabled && { usersEnabled: true }) },
     handle: router,
     // Rows in the sheet with the code of an example are ignored for everyone, also while examples are off
     isExampleSite: S.isExample,
@@ -380,6 +465,19 @@ function createHierarchy(env, options) {
     async isKnownRow(getSiteId) {
       const { sites } = await getStructure();
       return row => !getSiteId(row) || sites.has(getSiteId(row));
+    },
+    // Site code → the name of its region, which is all that a visitor may read
+    async publicNames() {
+      return new Map([...(await getStructure()).sites].map(([code, { region }]) => [code, region.name]));
+    },
+    // For the list of accounts. A failure must not keep anyone out.
+    async noteSignIn(user) {
+      if (!users.enabled) return;
+      try {
+        await store.markSignIn(user, new Date().toISOString());
+      } catch (error) {
+        console.error('Could not note a sign-in:', error.name);
+      }
     }
   };
 }

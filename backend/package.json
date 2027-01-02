@@ -8,10 +8,11 @@
     "dev": "nodemon server.js",
     "test": "jest --coverage",
     "test:ci": "jest --coverage --ci --forceExit",
-    "lint": "eslint server.js auth.js structure.js store.js hierarchy.js examples.js"
+    "lint": "eslint server.js auth.js structure.js store.js hierarchy.js examples.js users.js"
   },
   "dependencies": {
     "@aws-sdk/client-cloudwatch": "^3.400.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.1200.0",
     "@aws-sdk/client-dynamodb": "^3.1200.0",
     "@aws-sdk/client-secrets-manager": "^3.400.0",
     "@aws-sdk/client-sns": "^3.400.0",
@@ -44,7 +45,8 @@
       "structure.js",
       "store.js",
       "hierarchy.js",
-      "examples.js"
+      "examples.js",
+      "users.js"
     ],
     "coverageThreshold": {
       "global": {

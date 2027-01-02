@@ -81,7 +81,7 @@ const AgniScene = (() => {
         const lights = state.nodes.map(describeLight);
         if (!narrow) {
             const live = state.nodes.some(node => node.online);
-            lights.splice(Math.ceil(lights.length / 2), 0, { key: CENTRAL, name: 'Central node', short: 'Central', text: live ? 'Receiving' : 'Nothing received', stage: live ? 'normal' : 'offline', live });
+            lights.splice(Math.ceil(lights.length / 2), 0, { key: CENTRAL, name: 'Central node', short: 'Central', text: live ? 'Receiving' : document.body.classList.contains('with-places') && state.nodes.some(node => node.reading) ? 'Not responding' : 'Nothing received', stage: live ? 'normal' : 'offline', live });
         }
         const left = narrow ? 0 : width * 0.52;
         const slot = (width - left - (narrow ? 0 : 40)) / lights.length;

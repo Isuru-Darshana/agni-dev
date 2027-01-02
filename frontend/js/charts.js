@@ -40,8 +40,8 @@ const AgniCharts = (() => {
         return { low, high, ticks };
     }
 
-    // options: nodes (from buildNodes), rows, measure, start, now, label
-    function draw(box, { nodes, rows, measure: key, start, now, label }) {
+    // options: nodes (from buildNodes), rows, measure, start, now, label, and peak for the row to point out
+    function draw(box, { nodes, rows, measure: key, start, now, label, peak = null }) {
         const measure = MEASURES[key];
         const width = Math.max(260, box.clientWidth);
         const height = box.classList.contains('tall') ? 340 : 280;
@@ -50,7 +50,7 @@ const AgniCharts = (() => {
         }));
 
         // Nothing to redraw unless there is new data, a new size or a new minute
-        const version = [key, width, start - now, Math.floor(now / 60000), lines.map(l => [l.node.key, l.node.online, l.points.length, l.points.at(-1)?.time])].join('|');
+        const version = [key, width, start - now, Math.floor(now / 60000), lines.map(l => [l.node.key, l.node.online, l.points.length, l.points.at(-1)?.time]), peak && peak.time].join('|');
         if (box.dataset.version === version) return;
         const isNew = box.dataset.view !== `${key}|${start - now}|${nodes.map(n => n.key)}`;
         box.dataset.view = `${key}|${start - now}|${nodes.map(n => n.key)}`;
@@ -96,6 +96,13 @@ const AgniCharts = (() => {
                 plot.append(el('circle', { ...at, r: 6, fill: colour, stroke: 'var(--mist)', 'stroke-width': 2 }));
             }
         });
+
+        if (peak) {
+            const [px, py] = [x(peak.time), y(peak[measure.field])];
+            const right = px > width * 0.6;
+            plot.append(el('circle', { class: 'peak', cx: px, cy: py, r: 5 }));
+            plot.append(el('text', { class: 'peak-label', x: px + (right ? -10 : 10), y: Math.max(16, py - 10), 'text-anchor': right ? 'end' : 'start' }, `Node ${peak.label} reached ${measure.format(peak[measure.field])}`));
+        }
 
         function gap(from, to, text) {
             plot.append(el('rect', { class: 'gap', x: from, y: 0, width: Math.max(0, to - from), height }));

@@ -78,6 +78,31 @@ resource "aws_iam_role_policy" "task_role_logs" {
   })
 }
 
+# Accounts, only while the page for them is on. Only the users pool, so nothing here can make an admin,
+# and nothing may delete an account or set a password.
+resource "aws_iam_role_policy" "task_role_users" {
+  count = var.user_admin_enabled ? 1 : 0
+
+  name = "${var.project_name}-users-pool"
+  role = aws_iam_role.task_role.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "cognito-idp:ListUsers",
+        "cognito-idp:ListGroups",
+        "cognito-idp:ListUsersInGroup",
+        "cognito-idp:AdminCreateUser",
+        "cognito-idp:AdminAddUserToGroup",
+        "cognito-idp:AdminRemoveUserFromGroup"
+      ]
+      Resource = var.users_pool_arn
+    }]
+  })
+}
+
 # Read and add only. Nothing may delete an item or read or change another table.
 resource "aws_iam_role_policy" "task_role_structure" {
   name = "${var.project_name}-structure-table"

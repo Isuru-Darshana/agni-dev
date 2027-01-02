@@ -322,6 +322,29 @@ button.mark:hover b { text-decoration: underline; text-underline-offset: 3px; }
 .tree b { font-weight: 600; }
 .tree small { font-size: 14px; color: var(--soft); }
 
+/* Where the nodes are */
+.pins { position: relative; height: 380px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #DCE5E1; }
+.pins .hills { position: absolute; bottom: 0; background: none; opacity: .4; }
+.pin { position: absolute; display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 14px; background: var(--paper); font-size: 14px; font-weight: 600; white-space: nowrap; transform: translate(-50%, -50%); }
+.place-list { margin-top: 16px; list-style: none; }
+.place-list li { padding: 14px 0; }
+.place-list li + li { border-top: 1px solid var(--line); }
+.place-list .maps { display: inline-flex; align-items: center; min-height: 44px; }
+.peak { fill: none; stroke: var(--ink); stroke-width: 2; }
+.chart .peak-label { fill: var(--ink); font-weight: 600; }
+.places .check { display: flex; align-items: flex-start; gap: 12px; margin-top: 14px; }
+.places .check[hidden] { display: none; }
+.places .check input { flex: none; width: 24px; min-height: 24px; margin: 0; }
+.places select[hidden] { display: none; }
+#page-sign-in .button { width: 100%; }
+#page-sign-in .small { margin-top: 10px; }
+.spots .button { margin: 0; }
+.forms [role="status"] { margin-top: 10px; }
+.places .columns section > .small { margin-top: 10px; }
+.place-list li:first-child { padding-top: 0; }
+.place-list li:last-child { padding-bottom: 0; }
+#teamSection dt { flex-basis: 220px; }
+
 @keyframes ping { 0% { transform: scale(1); opacity: .6; } 80%, 100% { transform: scale(2.8); opacity: 0; } }
 @keyframes glow { from { box-shadow: 0 0 0 10px rgb(194 50 31 / .5); } to { box-shadow: 0 0 0 22px rgb(194 50 31 / .22); } }
 @keyframes hop { 40% { transform: translateY(-5px); } }
@@ -386,7 +409,7 @@ button.mark:hover b { text-decoration: underline; text-underline-offset: 3px; }
     .controls .button { margin: 0; }
     .gauge-row { grid-template-columns: 58px minmax(0, 1fr) 26px; gap: 10px; }
     .gauge-row > span { display: none; }
-    .nodes :is(th, td):nth-child(3), .nodes :is(th, td):nth-child(4), .days :is(th, td):nth-child(4) { display: none; }
+    .nodes .less, .days :is(th, td):nth-child(4) { display: none; }
     .table tbody :is(th, td) { padding-right: 8px; }
     .table .dot { margin-right: 6px; }
     .days { font-size: 14px; }

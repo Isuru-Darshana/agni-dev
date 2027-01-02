@@ -3,3 +3,8 @@
 !structure.json
 # Made-up places
 !example-sites.json
+# Who made this, for the page About
+!team.json
+# Needed to install and start the app
+!package.json
+!package-lock.json
