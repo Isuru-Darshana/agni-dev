@@ -58,3 +58,8 @@ variable "auth_settings" {
   description = "Sign-in settings for the backend. None of them is a secret"
   type        = map(string)
 }
+
+variable "structure_settings" {
+  description = "Settings for regions, villages and sites. None of them is a secret"
+  type        = map(string)
+}

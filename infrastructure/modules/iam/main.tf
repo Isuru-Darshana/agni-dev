@@ -77,3 +77,22 @@ resource "aws_iam_role_policy" "task_role_logs" {
     }]
   })
 }
+
+# Read and add only. Nothing may delete an item or read or change another table.
+resource "aws_iam_role_policy" "task_role_structure" {
+  name = "${var.project_name}-structure-table"
+  role = aws_iam_role.task_role.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "dynamodb:GetItem",
+        "dynamodb:Query",
+        "dynamodb:PutItem"
+      ]
+      Resource = var.structure_table_arn
+    }]
+  })
+}

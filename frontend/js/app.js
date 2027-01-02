@@ -35,6 +35,8 @@ let view = 'all';
 let period = 7;
 let measure = 'risk';
 let alertKind = 'all';
+let places = null; // The pages for regions, villages and sites, once the backend says they are on
+let placesRefresh = 0;
 
 if (AgniDemo) {
     S.SETTINGS.EXPECTED_NODES = AgniDemo.NODES;
@@ -46,6 +48,25 @@ if (AgniDemo) {
 const signIn = AgniDemo ? { view: 'full', required: false, ready: async () => {} } : AgniSignIn.createSignIn({
     location, history, session: sessionStorage, now: () => Date.now(), fetch: (url, options) => fetch(url.startsWith('/') ? CONFIG.BACKEND_URL + url : url, options)
 });
+
+// Runs once the sign-in is known. Nothing changes while the backend has regions switched off.
+async function setUpPlaces() {
+    if (places || !signIn.hierarchy || signIn.view === 'none') return;
+    const full = signIn.view === 'full';
+    if (full && signIn.role) {
+        const response = await signIn.fetch('/api/sites');
+        if (!response.ok) throw new Error(`Backend answered ${response.status}`);
+        (await response.json()).forEach(({ code, nodes: numbers }) => S.SETTINGS.EXPECTED_BY_SITE.set(code, numbers));
+    }
+    // 404 means that they are switched off in the backend, or not for this account
+    const hasExamples = full && Boolean(signIn.role) && (await signIn.fetch('/api/examples/regions')).ok;
+    places = AgniPlaces.createPlaces({
+        hasExamples,
+        $, el, setText, refresh, full, fetch: signIn.fetch, role: signIn.role, site: signIn.site,
+        signIn: signIn.required && !signIn.signedIn ? () => signIn.start('user') : null, openAlerts: () => alerts.filter(alert => alert.open).length
+    });
+    choosePage();
+}
 const isLimited = () => !['loading', 'full'].includes(signIn.view);
 
 // ── Building elements ─────────────────────────────────
@@ -122,20 +143,26 @@ async function refresh() {
     const before = new Map(nodes.map(node => [node.key, node.reading ? node.reading.time : 0]));
     try {
         await signIn.ready();
-        if (isLimited()) {
+        await setUpPlaces();
+        if (page === 'places') {
+            await places.load();
+            placesRefresh = Date.now();
+        } else if (isLimited()) {
             limitedItems = await fetchLimited();
         } else {
             const fresh = S.prepare(await fetchRows(since));
             rows = S.merge(all ? [] : rows, fresh, now - days * S.DAY);
             loadedDays = days;
         }
-        loaded = true;
         failed = false;
-        lastRefresh = Date.now();
+        if (page !== 'places') {
+            loaded = true;
+            lastRefresh = Date.now();
+        }
     } catch (error) {
         console.error('Could not refresh the readings:', error);
         failed = true;
-        if (loaded && signIn.view === 'loading') {
+        if ((loaded || places) && signIn.view === 'loading') {
             // The session ended. Starting over leaves nothing on the page that it was allowed to see.
             location.reload();
             return;
@@ -144,12 +171,20 @@ async function refresh() {
         refreshing = false;
     }
     render();
+    if (page === 'places') {
+        if (!failed && !places.loaded && !places.missing) refresh(); // Another page was opened while this was loading
+        return;
+    }
+    if (!failed && !loaded) {
+        refresh();
+        return;
+    }
     if (wasLoaded && !failed) nodes.filter(node => node.online && node.reading.time > (before.get(node.key) || 0)).forEach(node => AgniScene.signal(node.key));
     if (loaded && !failed && !isLimited() && daysNeeded() > loadedDays) refresh(); // A longer period was chosen while this was loading
 }
 
 async function fetchLimited() {
-    if (signIn.view !== 'public' && signIn.view !== 'status') return [];
+    if (places || (signIn.view !== 'public' && signIn.view !== 'status')) return [];
     const response = await signIn.fetch(signIn.view === 'public' ? '/api/public/status' : '/api/status');
     if (!response.ok) throw new Error(`Backend answered ${response.status}`);
     const body = await response.json();
@@ -167,6 +202,12 @@ async function fetchRows(since) {
 function render() {
     const now = Date.now();
     renderAccount();
+    $('page-places').hidden = true;
+    ['crumbs', 'stageLine'].forEach(id => { $(id).hidden = true; });
+    if (page === 'places') {
+        renderPlaces(now);
+        return;
+    }
     if (isLimited() && limitedItems) {
         renderLimited(now);
         return;
@@ -185,8 +226,12 @@ function render() {
         else link.removeAttribute('aria-current');
     });
     const open = alerts.filter(alert => alert.open).length;
-    $('alertCount').hidden = !open;
-    setText('alertCount', String(open));
+    if (places) {
+        places.renderMenu(page);
+    } else {
+        $('alertCount').hidden = !open;
+        setText('alertCount', String(open));
+    }
 
     renderHeading(now, open);
     AgniScene.update({ nodes: loaded ? nodes : [], page, loaded });
@@ -201,6 +246,37 @@ function renderAccount() {
     $('signOut').hidden = !signIn.signedIn;
     $('page-limited').hidden = !limited || page === 'about';
     document.querySelectorAll('.nav nav a[href="#history"], .nav nav a[href="#alerts"]').forEach(link => { link.hidden = limited; });
+}
+
+// Regions, villages and sites. Every role has these pages, and the backend decides what is in them.
+function renderPlaces(now) {
+    PAGES.forEach(name => { $(`page-${name}`).hidden = true; });
+    $('page-limited').hidden = true;
+    let head = places.render() || (failed ? { theme: 'lost', headline: 'This page is not available right now', detail: 'It can’t reach the server, so it can’t tell if the sites are safe. It keeps trying by itself.' }
+        : { theme: 'loading', headline: 'Checking the sites', detail: 'Getting the latest status.' });
+    const stale = failed && placesRefresh && now - placesRefresh > CONFIG.STALE_AFTER_MS;
+    if (stale && !head.urgent && head.theme !== 'plain') {
+        head = { ...head, theme: 'lost', headline: 'This page is out of date', detail: `It hasn’t been updated since ${S.formatTime(placesRefresh, now)}, so it can’t tell if the sites are safe now. It keeps trying by itself.` };
+    }
+    document.body.dataset.theme = head.theme;
+    document.body.dataset.page = 'places';
+    setText('headline', head.headline);
+    setText('detail', head.detail);
+    document.title = `${head.headline} | Agni Guard`;
+    const crumbs = head.crumbs || [];
+    $('crumbs').hidden = !crumbs.length;
+    $('crumbs').replaceChildren(...crumbs.flatMap(([hash, text], i) => [...(i ? [' › '] : []), hash ? el('a', { href: `#${hash}` }, text) : text]));
+    $('stageLine').hidden = !head.stage;
+    if (head.stage) $('stageLine').replaceChildren(el('i', { class: 'dot', 'data-stage': AgniRegions.STAGES[head.stage].key }), AgniRegions.STAGES[head.stage].name);
+    $('hero').classList.toggle('done', Boolean(head.done));
+    $('toLive').hidden = true;
+    const call = $('callContact');
+    call.hidden = !(head.call && CONFIG.SITE_CONTACT_PHONE);
+    if (CONFIG.SITE_CONTACT_PHONE) call.href = `tel:${CONFIG.SITE_CONTACT_PHONE}`;
+    $('notice').hidden = !(stale && head.urgent);
+    if (stale) setText('notice', `This page hasn’t been updated since ${S.formatTime(placesRefresh, now)}.`);
+    AgniScene.update({ nodes: [], page, loaded: false });
+    tick();
 }
 
 // Visitors, secondary contacts, landowners and installers. They never get readings, so there is nothing else to show.
@@ -222,7 +298,8 @@ function renderLimited(now) {
         if (link.hash === (about ? '#about' : '#live')) link.setAttribute('aria-current', 'page');
         else link.removeAttribute('aria-current');
     });
-    ['alertCount', 'callContact', 'toLive', 'notice'].forEach(id => { $(id).hidden = true; });
+    if (places) places.renderMenu('about');
+    ['alertCount', 'callContact', 'toLive', 'notice'].forEach(id => { if ($(id)) $(id).hidden = true; });
     setText('headline', about ? 'About the project' : site.headline);
     setText('detail', about ? 'Early warning of wildfire for campsites, villas and other places next to the forest.' : site.detail);
     document.title = `${about ? 'About the project' : site.headline} | Agni Guard`;
@@ -299,11 +376,12 @@ function renderHeading(now, open) {
 // Runs every second, for the parts that count time
 function tick() {
     const now = Date.now();
-    const live = loaded && !failed && nodes.some(node => node.online);
+    const here = page === 'places' ? { loaded: places.loaded, at: placesRefresh } : { loaded, at: lastRefresh };
+    const live = page !== 'places' && loaded && !failed && nodes.some(node => node.online);
     $('beacon').className = `beacon ${failed ? 'failed' : live ? 'live' : ''}`;
-    const seconds = Math.round((now - lastRefresh) / 1000);
-    const ago = seconds < 3 ? 'just now' : seconds < 60 ? `${seconds} s ago` : `${S.formatAge(now - lastRefresh)} ago`;
-    setText('updated', !loaded ? (failed ? 'Can’t connect, trying again' : 'Connecting') : failed ? `Can’t connect. Last updated ${ago}` : `${live ? 'Live. Updated' : 'Checked'} ${ago}`);
+    const seconds = Math.round((now - here.at) / 1000);
+    const ago = seconds < 3 ? 'just now' : seconds < 60 ? `${seconds} s ago` : `${S.formatAge(now - here.at)} ago`;
+    setText('updated', !here.loaded ? (failed ? 'Can’t connect, trying again' : 'Connecting') : failed ? `Can’t connect. Last updated ${ago}` : `${live ? 'Live. Updated' : 'Checked'} ${ago}`);
     if (loaded && page === 'live' && view !== 'all') {
         const node = nodes.find(n => n.key === view);
         if (node.reading) renderRows('equipment', S.describeEquipment(node, now), true);
@@ -479,12 +557,19 @@ function renderAlertList(box, list, now) {
 }
 
 // ── Start, and pause while the tab is hidden ──────────
-function openPage() {
+function choosePage() {
     const name = location.hash.slice(1);
-    page = PAGES.includes(name) ? name : 'live';
+    const place = places && AgniRegions.findPage(name, { role: signIn.role, site: signIn.site, full: signIn.view === 'full', examples: places.examples });
+    if (place) places.open(place);
+    page = place ? 'places' : PAGES.includes(name) ? name : 'live';
+}
+
+function openPage() {
+    choosePage();
     window.scrollTo(0, 0);
     render();
-    if (loaded && !isLimited() && daysNeeded() > loadedDays) refresh();
+    if (page === 'places' || (places && !loaded)) refresh();
+    else if (loaded && !isLimited() && daysNeeded() > loadedDays) refresh();
 }
 
 let ticker = null;

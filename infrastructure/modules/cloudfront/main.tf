@@ -60,15 +60,19 @@ resource "aws_cloudfront_distribution" "this" {
     cache_policy_id        = data.aws_cloudfront_cache_policy.optimized.id
   }
 
-  # Backend routes, all read-only
+  # Backend routes. Only /api/* takes writes: responses, node positions and structure, each with a sign-in.
+  # CloudFront has no shorter list that includes POST.
   dynamic "ordered_cache_behavior" {
-    for_each = ["/api/*", "/ready"]
+    for_each = {
+      "/api/*" = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+      "/ready" = ["GET", "HEAD", "OPTIONS"]
+    }
 
     content {
-      path_pattern             = ordered_cache_behavior.value
+      path_pattern             = ordered_cache_behavior.key
       target_origin_id         = local.alb_origin_id
       viewer_protocol_policy   = "redirect-to-https"
-      allowed_methods          = ["GET", "HEAD", "OPTIONS"]
+      allowed_methods          = ordered_cache_behavior.value
       cached_methods           = ["GET", "HEAD"]
       cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
       origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer.id

@@ -1,0 +1,134 @@
+{
+  "regions": [
+    {
+      "id": "example-north",
+      "name": "Example North",
+      "mapPosition": [9.0, 80.5],
+      "villages": [
+        {
+          "id": "example-north-village",
+          "name": "Example North Village",
+          "sites": [
+            {
+              "code": "XA1",
+              "name": "Example Farm",
+              "nodes": [
+                {
+                  "node": 1,
+                  "place": "Example gate",
+                  "position": null,
+                  "reading": { "minutesAgo": 6, "stage": "NORMAL", "riskScore": 7, "pm25": 8, "tempFused": 31.2, "humidityFused": 58, "soc": 91, "windMs": 2.1, "windGustMs": 3.4 }
+                },
+                {
+                  "node": 2,
+                  "place": "Example field",
+                  "position": null,
+                  "reading": { "minutesAgo": 9, "stage": "NORMAL", "riskScore": 9, "pm25": 10, "tempFused": 31.8, "humidityFused": 55, "soc": 84, "windMs": 2.4, "windGustMs": 3.9 }
+                }
+              ]
+            },
+            {
+              "code": "XA2",
+              "name": "Example School",
+              "nodes": [
+                {
+                  "node": 1,
+                  "place": "Example playground",
+                  "position": null,
+                  "reading": { "minutesAgo": 40, "stage": "RAIN", "riskScore": 2, "pm25": 5, "tempFused": 26.4, "humidityFused": 93, "soc": 88, "windMs": 1.2, "windGustMs": 2.6 }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "example-east",
+      "name": "Example East",
+      "mapPosition": [8.3, 81.2],
+      "villages": [
+        {
+          "id": "example-east-village",
+          "name": "Example East Village",
+          "sites": [
+            {
+              "code": "XB1",
+              "name": "Example Camp",
+              "nodes": [
+                {
+                  "node": 1,
+                  "place": "Example tents",
+                  "position": null,
+                  "reading": { "minutesAgo": 4, "stage": "ALERT", "riskScore": 34, "pm25": 41, "tempFused": 33.6, "humidityFused": 44, "soc": 79, "windMs": 3.8, "windGustMs": 6.2 }
+                },
+                {
+                  "node": 2,
+                  "place": "Example ridge",
+                  "position": null,
+                  "reading": { "minutesAgo": 2, "stage": "CRITICAL", "riskScore": 81, "pm25": 212, "tempFused": 41.7, "humidityFused": 23, "soc": 76, "windMs": 4.6, "windGustMs": 8.1 }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "example-south",
+      "name": "Example South",
+      "mapPosition": [6.4, 81.0],
+      "villages": [
+        {
+          "id": "example-south-village",
+          "name": "Example South Village",
+          "sites": [
+            {
+              "code": "XC1",
+              "name": "Example Lodge",
+              "nodes": [
+                {
+                  "node": 1,
+                  "place": "Example entrance",
+                  "position": null,
+                  "reading": { "minutesAgo": 190, "stage": "NORMAL", "riskScore": 11, "pm25": 12, "tempFused": 27.9, "humidityFused": 71, "soc": 22, "windMs": 1.7, "windGustMs": 2.9 }
+                },
+                {
+                  "node": 2,
+                  "place": "Example lookout",
+                  "position": null,
+                  "reading": { "minutesAgo": 205, "stage": "NORMAL", "riskScore": 10, "pm25": 11, "tempFused": 27.2, "humidityFused": 73, "soc": 64, "windMs": 1.9, "windGustMs": 3.1 }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "example-west",
+      "name": "Example West",
+      "mapPosition": [7.75, 80.1],
+      "villages": [
+        {
+          "id": "example-west-village",
+          "name": "Example West Village",
+          "sites": [
+            {
+              "code": "XD1",
+              "name": "Example Temple",
+              "nodes": [
+                {
+                  "node": 1,
+                  "place": "Example courtyard",
+                  "position": null,
+                  "reading": null
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

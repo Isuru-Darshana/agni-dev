@@ -26,6 +26,7 @@
             <a href="#about">About the project</a>
         </nav>
         <p class="updated"><span id="beacon" class="beacon"></span><span id="updated">Connecting</span></p>
+        <p id="roleName" class="role" hidden></p>
         <p id="account" class="account" hidden>
             <button id="signIn" type="button">Sign in</button>
             <button id="signInAdmin" type="button">Admin sign-in</button>
@@ -37,7 +38,9 @@
         <section id="hero" class="hero" aria-label="Status">
             <svg id="ridges" class="ridges" aria-hidden="true"></svg>
             <canvas id="weather" class="weather" aria-hidden="true"></canvas>
+            <p id="crumbs" class="crumbs" hidden></p>
             <div class="status">
+                <p id="stageLine" class="stage-line" hidden></p>
                 <div aria-live="polite">
                     <h1 id="headline">Checking the site</h1>
                     <p id="detail">Getting the latest readings.</p>
@@ -128,6 +131,9 @@
                 </table>
             </section>
         </div>
+
+        <!-- Regions, villages and sites, while the backend has them switched on -->
+        <div id="page-places" class="page places" hidden></div>
 
         <!-- History -->
         <div id="page-history" class="page" hidden>
@@ -234,6 +240,8 @@
     <script src="js/signin.js"></script>
     <script src="js/charts.js"></script>
     <script src="js/scene.js"></script>
+    <script src="js/regions.js"></script>
+    <script src="js/places.js"></script>
     <script src="js/app.js"></script>
 </body>
 </html>

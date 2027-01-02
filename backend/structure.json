@@ -1,0 +1,45 @@
+{
+  "regions": [
+    {
+      "id": "knuckles-range",
+      "name": "Knuckles Range",
+      "mapPosition": [7.40, 80.80],
+      "villages": [
+        {
+          "id": "gomara",
+          "name": "Gomara",
+          "sites": [
+            {
+              "code": "KN",
+              "name": "Lekha Resort",
+              "nodes": [
+                { "node": 1, "place": "Near the main gate", "position": null },
+                { "node": 2, "place": "Upper trail", "position": null }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kundasale",
+      "name": "Kundasale",
+      "mapPosition": [7.27, 80.69],
+      "villages": [
+        {
+          "id": "hathamuna",
+          "name": "Hathamuna",
+          "sites": [
+            {
+              "code": "KD",
+              "name": "Bodhirajaramaya Temple",
+              "nodes": [
+                { "node": 1, "place": null, "position": null }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

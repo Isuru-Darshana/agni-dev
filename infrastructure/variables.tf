@@ -76,6 +76,18 @@ variable "auth_enabled" {
   default     = false
 }
 
+variable "hierarchy_enabled" {
+  description = "Show regions, villages, sites and responses. Needs auth_enabled as well. Only reaches the running service with the manual step in the README"
+  type        = bool
+  default     = false
+}
+
+variable "example_sites_enabled" {
+  description = "Let admins and primary contacts show made-up example places. Needs hierarchy_enabled as well"
+  type        = bool
+  default     = false
+}
+
 variable "site_ids" {
   description = "Sites that landowners can be given"
   type        = set(string)
