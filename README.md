@@ -41,11 +41,11 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 802 passing |
+| Test Cases | 910 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
-| Branch Coverage | 98.56% |
+| Branch Coverage | 98.71% |
 
 ---
 
@@ -101,6 +101,7 @@ agni-dev/
 │   ├── structure.js            # Rules for the structure and the worst stage
 │   ├── structure.json          # The regions, villages, sites and nodes to start from
 │   ├── examples.js             # Made-up example places, off by default
+│   ├── users.js                # Accounts in the users pool, off by default
 │   ├── example-sites.json      # The example places and their scripted readings
 │   ├── store.js                # DynamoDB table for what people add
 │   ├── package.json            # Dependencies and scripts
@@ -111,6 +112,8 @@ agni-dev/
 │       ├── signin.test.js      # Dashboard sign-in and limited views (36 tests)
 │       ├── hierarchy.test.js   # Region, response and position routes for each role (274 tests)
 │       ├── request-access.test.js # Requests for an account (52 tests)
+│       ├── users.test.js       # Accounts and roles (55 tests)
+│       ├── site-pages.test.js  # Contacts, node map, stage log and the pages that show them (53 tests)
 │       ├── examples.test.js    # Example places and what they must never touch (50 tests)
 │       ├── structure.test.js   # Structure file and worst stage (35 tests)
 │       ├── regions.test.js     # Wording, map and addresses of the region pages (60 tests)
@@ -124,6 +127,7 @@ agni-dev/
 │       ├── app.js              # Dashboard logic + API integration
 │       ├── access.js           # Form to ask for an account
 │       ├── regions.js          # Wording and map rules of the region pages
+│       ├── users.js            # Page for accounts and roles
 │       └── places.js           # Region, village, site and structure pages
 │
 ├── infrastructure/             # Terraform IaC
@@ -169,11 +173,11 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 802 test cases in 9 files
+- 910 test cases in 11 files
 - 100% statement coverage
 - 100% function coverage
 - 100% line coverage
-- 98.56% branch coverage
+- 98.71% branch coverage
 
 #### 2. Security Pipeline (`security.yml`)
 
@@ -353,6 +357,18 @@ To approve one in the Cognito console, pool `agni-guard-users`:
 
 To open it, set `signup_enabled = true` and follow the steps under [Turning it on](#turning-it-on). Once the user pool exists, Cognito can't rename or remove the two custom fields or change their length, so check them before the first apply. Cognito's built-in email sends about 50 messages a day.
 
+### Accounts and roles on the dashboard
+
+Off by default. With `USER_ADMIN_ENABLED=true` as well as `HIERARCHY_ENABLED=true`, an admin gets the page "Users and access". Without it the routes return 404, and the backend has no permission for the user pool.
+
+- It works on the users pool only. It can't make an admin, delete an account or set a password. Cognito emails the temporary password.
+- It shows what a person asked for, but never fills in the role. An admin must confirm that they called a number they looked up themselves.
+- Every change is written to the table before it is made. The old access goes before the new one is added.
+- A change works within 15 minutes, because the person's current token stays valid until then.
+- "Last signed in" starts when this is switched on.
+
+To use it, set `user_admin_enabled = true`. That also gives the backend's task role six Cognito actions on the users pool.
+
 ### Regions, villages, sites and responses
 
 Off by default. While `HIERARCHY_ENABLED` is not `true`, these routes return 404 and the dashboard looks as before. Apart from the public map, they need a verified sign-in. While `AUTH_ENABLED` is off they return 401.
@@ -367,10 +383,14 @@ Off by default. While `HIERARCHY_ENABLED` is not `true`, these routes return 404
 | GET | `/api/sites/:code/responses` | admin, primary, secondary, landowner (own site) | Newest 100 responses |
 | POST | `/api/sites/:code/responses` | admin, primary, secondary, landowner (own site, four states) | Add `{state, note?}` |
 | GET | `/api/nodes` | admin, installer | Nodes to record a position for. No sensor data |
-| POST | `/api/nodes/:site/:node/position` | admin, installer | Save `{lat, lon, height, confirm?}` |
+| POST | `/api/nodes/:site/:node/position` | admin, installer | Save `{lat, lon, height, confirm?, note?}`. `central` as the node is the central node |
 | GET | `/api/nodes/:site/:node/position` | admin | Position history |
 | GET | `/api/admin/structure` | admin | The whole structure |
 | POST | `/api/admin/regions`, `/villages`, `/sites`, `/nodes` | admin | Add to the structure |
+| GET | `/api/sites/:code/stages` | as the site itself | When the sensors changed a stage in the last day. No readings |
+| POST | `/api/admin/contacts` | admin | Save `{site, phone}`. `null` removes the number. Only admin, primary and the landowner get it |
+| GET, POST | `/api/admin/users` | admin | List accounts, or create one. Needs `USER_ADMIN_ENABLED` |
+| POST | `/api/admin/users/:id/access` | admin | Set `{role, site?}`, or `none`. Needs `USER_ADMIN_ENABLED` |
 
 - **Structure:** `backend/structure.json` is the base and is checked at startup. What admins add is stored in DynamoDB and merged over it. Nothing is ever deleted.
 - **Worst stage:** a region, village or site has the worst stage below it. From mild to severe: Normal and Rain, Alert, No signal and Waiting, Elevated, Critical. A node that went silent at Elevated or Critical keeps that stage for 24 hours. A site that is silent or waiting is never all clear.
@@ -534,11 +554,13 @@ structure.js |   100   |   100    |   100   |   100   |
 | Region pages (`regions.test.js`) | 60 | Map, wording for each level, addresses each role can open |
 | Example places (`examples.test.js`) | 50 | Who sees them, no effect on real places, codes that start with X |
 | Requests for an account (`request-access.test.js`) | 52 | The switch, no access from a request, only the allowed fields, the form in a pretend browser |
-| **Total** | **802** | |
+| Accounts (`users.test.js`) | 55 | The switch, who may use it, every refusal, the order of changes, the log |
+| Site pages (`site-pages.test.js`) | 53 | Contacts, central node, stage log, wind, and each new page in a pretend browser |
+| **Total** | **910** | |
 
 ### Coverage Strategy
 
-Coverage is for the backend files only. Branch coverage of 98.56% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
+Coverage is for the backend files only. Branch coverage of 98.71% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
 
 ---
 

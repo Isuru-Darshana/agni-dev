@@ -1,9 +1,12 @@
 // AGNI GUARD - what people add: structure additions, node positions and responses. One DynamoDB table.
 //   pk STRUCTURE              sk REGION#<id>, VILLAGE#<id>, SITE#<code> or NODE#<code>#<node>
-//   pk POSITION               sk <code>#<node>           the position in use
+//   pk STRUCTURE              sk CONTACT#<code>          the phone number of a site's contact
+//   pk POSITION               sk <code>#<node>           the position in use. The central node has "central" as its number
 //   pk POSITION#<code>#<node> sk <time>#<random>         every position that was saved
 //   pk RESPONSE#<code>        sk <time>#<random>         every response
-// Nothing here deletes, and only the position in use is ever replaced.
+//   pk SEEN                   sk <user>                  when an account last signed in
+//   pk ACCESS                 sk <time>#<random>         every change to what an account may do
+// Nothing here deletes. Only the position in use, a contact and the last sign-in are ever replaced.
 const { randomUUID } = require('crypto');
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, QueryCommand, GetCommand, PutCommand, TransactWriteCommand } = require('@aws-sdk/lib-dynamodb');
@@ -39,6 +42,11 @@ function createStore(table, region) {
   }
   const putNew = Item => write(new PutCommand({ TableName: table, Item, ConditionExpression: IS_NEW }), 'ConditionalCheckFailedException');
 
+  const replace = async Item => {
+    await client.send(new PutCommand({ TableName: table, Item }));
+    return true;
+  };
+
   return {
     additions: () => readAll('STRUCTURE'),
     positions: () => readAll('POSITION'),
@@ -46,6 +54,12 @@ function createStore(table, region) {
     addVillage: item => putNew({ ...item, type: 'VILLAGE', pk: 'STRUCTURE', sk: `VILLAGE#${item.id}` }),
     addSite: item => putNew({ ...item, type: 'SITE', pk: 'STRUCTURE', sk: `SITE#${item.code}` }),
     addNode: item => putNew({ ...item, type: 'NODE', pk: 'STRUCTURE', sk: `NODE#${item.site}#${item.node}` }),
+
+    setContact: item => replace({ ...item, type: 'CONTACT', pk: 'STRUCTURE', sk: `CONTACT#${item.site}` }),
+
+    signIns: () => readAll('SEEN'),
+    markSignIn: (user, time) => replace({ pk: 'SEEN', sk: user, user, time }),
+    addAccessChange: entry => putNew({ ...entry, pk: 'ACCESS', sk: `${entry.time}#${randomUUID()}` }),
 
     async position(site, node) {
       const { Item } = await client.send(new GetCommand({ TableName: table, Key: { pk: 'POSITION', sk: `${site}#${node}` }, ConsistentRead: true }));

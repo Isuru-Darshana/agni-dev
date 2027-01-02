@@ -45,7 +45,9 @@ let auth = createAuth(process.env, ACCESS);
 
 // Every node in the sheet, or null while the sheet is not connected
 const readNodes = async includeTest => (sheetsReady ? findNodes(await readRowsWithoutTests(NODE_DATA, includeTest), everyRow, Infinity) : null);
-const hierarchyOptions = { getAuth: () => auth, readNodes };
+// When the stage of each node of a site changed in the last day, newest first, or null while the sheet is not connected
+const readStageChanges = async code => (sheetsReady ? findStageChanges(await readRowsWithoutTests(NODE_DATA, false), code) : null);
+const hierarchyOptions = { getAuth: () => auth, readNodes, readStageChanges };
 let hierarchy = createHierarchy(process.env, hierarchyOptions);
 
 // Shown to visitors instead of the real error, which can name the Google project. The log has the details.
@@ -374,9 +376,27 @@ function findNodes(allRows, isInRange, maxAge = WEEK) {
   }).sort((a, b) => a.site.localeCompare(b.site) || a.nodeId - b.nodeId);
 }
 
+// ── Helper: When the sensors changed a stage ──────────
+// Only between two readings of the same node, so the first one it ever sent is not a change
+function findStageChanges(allRows, code) {
+  const timeOf = row => parseTimestamp(getVal(row, 'Timestamp'));
+  const rows = allRows.filter(row => isValidRow(row) && !Number.isNaN(timeOf(row)) && parseInt(getVal(row, 'Node ID')) <= MAX_NODE_ID);
+  const keys = keyRows(rows);
+  const stages = new Map();
+  const changes = [];
+  dropRepeats(rows, keys).filter(row => getVal(row, 'Online') === 'Online' && keys.get(row).startsWith(`${code} `)).forEach(row => {
+    const key = keys.get(row);
+    const stage = stageOf(parseNodeRow(row));
+    const before = stages.get(key);
+    stages.set(key, stage);
+    if (before && before !== stage) changes.push({ time: timeOf(row), node: Number(key.split(' ')[1]), stage });
+  });
+  return changes.filter(({ time }) => Date.now() - time <= DAY).sort((x, y) => y.time - x.time);
+}
+
 // ── Helper: What visitors may see ─────────────────────
 // One entry per site with its name, worst stage and time. Never a node, a reading or a location.
-function describePublicly(nodes) {
+function describePublicly(nodes, names) {
   return [...new Set(nodes.map(node => node.site))].map(site => {
     const known = nodes.filter(node => node.site === site && node.reading);
     // A node that went silent at Elevated or Critical still counts for a day, because the fire may have reached it
@@ -384,7 +404,7 @@ function describePublicly(nodes) {
       online || (STAGE_LEVELS.get(stage) >= 2 && Date.now() - reading.time <= DAY));
     const worst = current.reduce((a, b) => (a && STAGE_LEVELS.get(a.stage) >= STAGE_LEVELS.get(b.stage) ? a : b), null);
     return {
-      name: PUBLIC_SITE_NAMES.get(site) || OTHER_SITE_NAME,
+      name: names.get(site) || OTHER_SITE_NAME,
       stage: worst ? worst.stage : 'UNKNOWN',
       lastUpdated: known.length ? new Date(Math.max(...known.map(node => node.reading.time))).toISOString() : null
     };
@@ -453,7 +473,8 @@ app.get('/api/public/status', async (req, res) => {
     return res.status(503).json({ error: 'Service initializing' });
   }
   try {
-    res.json({ sites: describePublicly(findNodes(await readSiteRows(NODE_DATA), everyRow)) });
+    const names = await hierarchy.publicNames() || PUBLIC_SITE_NAMES;
+    res.json({ sites: describePublicly(findNodes(await readSiteRows(NODE_DATA), everyRow), names) });
   } catch (error) {
     console.error('Error fetching public status:', error);
     res.status(500).json({ error: READ_ERROR });
@@ -463,7 +484,11 @@ app.get('/api/public/status', async (req, res) => {
 // Everything under /api from here on needs a sign-in while the switch is on
 app.use('/api', (req, res, next) => auth.guard(req, res, next));
 
-app.get('/api/me', (req, res) => res.json(req.user));
+// The page asks this once after each sign-in
+app.get('/api/me', async (req, res) => {
+  if (req.account) await hierarchy.noteSignIn(req.account.id);
+  res.json(req.user);
+});
 
 // Status level: which nodes there are, their stage and whether they are online. No readings.
 // A landowner only gets rows that carry their own Site ID. Asking for another site is refused.

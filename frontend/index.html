@@ -29,7 +29,6 @@
         <p id="roleName" class="role" hidden></p>
         <p id="account" class="account" hidden>
             <button id="signIn" type="button">Sign in</button>
-            <button id="signInAdmin" type="button">Admin sign-in</button>
             <button id="requestAccess" type="button" hidden>Request access</button>
             <button id="signOut" type="button">Sign out</button>
         </p>
@@ -55,6 +54,7 @@
 
         <!-- Live -->
         <div id="page-live" class="page">
+            <div id="siteSwitchLive" class="switch" role="group" aria-label="Site" hidden></div>
             <div id="nodeSwitch" class="switch" role="group" aria-label="Choose what to show" hidden></div>
 
             <div id="allView" class="stack" hidden>
@@ -67,13 +67,14 @@
                     <h2 id="nodesTitle">Every node</h2>
                     <p class="sub">Highest risk first</p>
                     <table class="table nodes">
-                        <thead><tr><th scope="col">Node</th><th scope="col">Smoke (PM2.5)</th><th scope="col">Temperature</th><th scope="col">Humidity</th><th scope="col">Battery</th><th scope="col">Checked in</th></tr></thead>
+                        <thead><tr><th scope="col">Node</th><th scope="col" class="less" data-extra hidden>Stage</th><th scope="col" class="less" data-extra hidden>Fire risk</th><th scope="col">Smoke (PM2.5)</th><th scope="col" class="less">Temperature</th><th scope="col" class="less">Humidity</th><th scope="col">Battery</th><th scope="col">Checked in</th></tr></thead>
                         <tbody id="nodeTable"></tbody>
                     </table>
                 </section>
                 <div class="columns">
                     <section aria-labelledby="siteChartTitle">
                         <h2 id="siteChartTitle">Fire risk by node, last 24 hours</h2>
+                        <p id="trend" class="sub" hidden></p>
                         <div id="siteChartKey" class="key"></div>
                         <div id="siteChart" class="chart"></div>
                     </section>
@@ -107,6 +108,11 @@
                         <h2 id="equipmentTitle">Equipment</h2>
                         <dl id="equipment" class="rows"></dl>
                     </section>
+                    <section id="whereSection" aria-labelledby="whereTitle" hidden>
+                        <h2 id="whereTitle">Where this node is</h2>
+                        <dl id="where" class="rows"></dl>
+                        <p><a id="whereMap" target="_blank" rel="noopener noreferrer">Open in Google Maps</a></p>
+                    </section>
                 </div>
                 <section aria-labelledby="nodeChartTitle">
                     <h2 id="nodeChartTitle">Fire risk, last 24 hours</h2>
@@ -136,11 +142,24 @@
         <!-- Regions, villages and sites, while the backend has them switched on -->
         <div id="page-places" class="page places" hidden></div>
 
+        <!-- Signing in, while sign-in is on. The password is only typed on Amazon Cognito's page. -->
+        <div id="page-sign-in" class="page places" hidden>
+            <section class="narrow panel" aria-labelledby="signInTitle">
+                <h2 id="signInTitle">Continue to sign in</h2>
+                <p class="small">You type your email and password on the next page, which Amazon Cognito runs for this project.</p>
+                <button id="signInUser" class="button" type="button">Sign in</button>
+                <button id="signInAdmin" class="button plain" type="button">Admin sign-in</button>
+                <p id="signInHelp" class="small"></p>
+                <p class="small">For the Forest Department, Disaster Management Centre, Meteorological Department, police, fire brigades, armed forces, landowners and installers.</p>
+            </section>
+        </div>
+
         <!-- Asking for an account, while the backend has sign-up open -->
         <div id="page-request" class="page places" hidden><div id="requestForm" class="narrow"></div></div>
 
         <!-- History -->
         <div id="page-history" class="page" hidden>
+            <div id="siteSwitchHistory" class="switch" role="group" aria-label="Site" hidden></div>
             <div class="controls">
                 <div id="periodSwitch" class="switch" role="group" aria-label="Period"></div>
                 <div id="measureSwitch" class="switch" role="group" aria-label="Measurement"></div>
@@ -164,6 +183,7 @@
 
         <!-- Alerts -->
         <div id="page-alerts" class="page" hidden>
+            <div id="siteSwitchAlerts" class="switch" role="group" aria-label="Site" hidden></div>
             <div class="columns">
                 <div class="stack">
                     <div id="alertSwitch" class="switch" role="group" aria-label="Kind of alert"></div>
@@ -235,6 +255,18 @@
                     <h2 id="whoTitle">Who made it</h2>
                     <p>A final-year project of the Department of Electronic and Telecommunication Engineering, General Sir John Kotelawala Defence University.</p>
                 </section>
+                <section id="teamSection" aria-labelledby="teamTitle" hidden>
+                    <h2 id="teamTitle">The team</h2>
+                    <dl class="facts">
+                        <div><dt>Isuru Darshana Indrajith</dt><dd>Project lead, cloud and DevOps</dd></div>
+                        <div><dt>Himan Michael</dt><dd>Firmware</dd></div>
+                        <div><dt>Piyas Mohammed</dt><dd>LoRa and web</dd></div>
+                        <div><dt>Ashinika Thathsarani</dt><dd>Radio link calculations</dd></div>
+                        <div><dt>Prof. T. L. Weerawardane</dt><dd>Supervisor</dd></div>
+                        <div><dt>Mr. S. A. N. Kulasinghe</dt><dd>Supervisor</dd></div>
+                    </dl>
+                    <p>Best Paper, KDU IGNITE symposium, 2026</p>
+                </section>
             </div>
         </div>
     </main>
@@ -245,6 +277,7 @@
     <script src="js/charts.js"></script>
     <script src="js/scene.js"></script>
     <script src="js/regions.js"></script>
+    <script src="js/users.js"></script>
     <script src="js/places.js"></script>
     <script src="js/access.js"></script>
     <script src="js/app.js"></script>

@@ -11,7 +11,7 @@ const AgniPlaces = (() => {
 
     const EXAMPLES_KEY = 'agni-show-examples';
 
-    // page: { $, el, setText, fetch, role, site, refresh, hasExamples }. role is null for visitors.
+    // page: { $, el, setText, fetch, role, site, refresh, hasExamples, usersEnabled }. role is null for visitors.
     function createPlaces(page) {
         const { $, el, setText } = page;
         const root = $('page-places');
@@ -70,9 +70,9 @@ const AgniPlaces = (() => {
         const placeUrl = (kind, id) => `/api/${R.isExample(id) ? 'examples/' : ''}${kind}/${encodeURIComponent(id)}`;
         const siteUrl = id => `/api/sites/${encodeURIComponent(id)}`;
         const loadSite = async ({ id }) => {
-            if (R.isExample(id)) return { site: await get(placeUrl('sites', id)), responses: [] };
-            const [site, responses] = await Promise.all([get(siteUrl(id)), get(`${siteUrl(id)}/responses`)]);
-            return { site, responses };
+            if (R.isExample(id)) return { site: await get(placeUrl('sites', id)), responses: [], stages: [] };
+            const [site, responses, stages] = await Promise.all([get(siteUrl(id)), get(`${siteUrl(id)}/responses`), get(`${siteUrl(id)}/stages`)]);
+            return { site, responses, stages };
         };
         const loaders = {
             async regions() {
@@ -94,7 +94,18 @@ const AgniPlaces = (() => {
                 const [{ regions }, { unassigned }] = await Promise.all([get('/api/admin/structure'), get('/api/regions')]);
                 return { regions, unassigned };
             },
-            positions: () => get('/api/nodes')
+            positions: () => get('/api/nodes'),
+            // The site in the address, or the worst one
+            async map({ id }) {
+                const sites = await get('/api/sites');
+                const [worst] = R.sortByStage(sites);
+                return { sites, site: worst ? await get(siteUrl(id || worst.code)) : null };
+            },
+            async users() {
+                const [users, sites] = await Promise.all([get('/api/admin/users'), get('/api/sites')]);
+                return { users, sites };
+            },
+            noAccess: async () => get(siteUrl(page.site))
         };
 
         // ── Parts that several pages use ──────────────
@@ -209,7 +220,7 @@ const AgniPlaces = (() => {
                         setText(heading.firstChild, `Sites in ${village.name}`);
                         cards.replaceChildren(...R.sortByStage(village.sites).map(site => card({
                             name: site.name, example: site.example, tag: site.code, stage: site.stage, text: R.describeWorst(site.worst, isFull), href: `site/${site.code}`, open: 'Open site',
-                            facts: [[isFull ? 'Nodes checking in' : 'Locations checking in', `${site.counts.nodesReporting} of ${site.counts.nodes}`], ['Last check-in', checkIn(site.lastCheckIn)]]
+                            facts: [[isFull ? 'Nodes checking in' : 'Locations checking in', `${site.counts.nodesReporting} of ${site.counts.nodes}`], ['Last check-in', checkIn(site.lastCheckIn)], ...(R.describeWind(site.wind) ? [['Wind', R.describeWind(site.wind)]] : [])]
                         })));
                     };
                 }
@@ -220,12 +231,13 @@ const AgniPlaces = (() => {
                 head: ({ site, responses }) => {
                     const text = R.describeSite(site, now());
                     const help = page.role === 'landowner' ? R.describeHelp(responses, now()) : '';
-                    return { ...text, stage: site.stage, detail: help ? `${text.detail} ${help}` : text.detail, call: page.role === 'landowner' && text.urgent };
+                    return { ...text, stage: site.stage, detail: help ? `${text.detail} ${text.urgent ? 'Help has been told. ' : ''}${help}` : text.detail, call: (text.urgent || text.theme === 'lost') && site.contact };
                 },
                 build() {
                     const owner = page.role === 'landowner';
                     const heading = el('h2', { class: 'wide-only' });
                     const spots = el('div');
+                    const checks = el('section', { hidden: '' }, el('h2', {}, 'What to check'), el('dl', { class: 'facts' }));
                     const log = el('ol', { class: 'log' });
                     const last = el('div', { class: 'panel' });
                     const example = R.isExample(route.id);
@@ -233,15 +245,18 @@ const AgniPlaces = (() => {
                     root.append(el('div', { class: 'columns' },
                         el('div', { class: 'stack' },
                             el('section', {}, heading, el('h2', { class: 'phone-only' }, isFull ? 'Nodes' : 'Locations'),
-                                el('p', { class: 'sub wide-only' }, isFull ? 'Newest reading of each node.' : 'Status only. Exact readings are not shown to this role.'), spots),
+                                el('p', { class: 'sub wide-only' }, isFull ? 'Newest reading of each node.' : 'Status only. Exact readings are not shown to this role.'), spots), checks,
                             ...(example ? [el('p', { class: 'sub' }, 'Updates and node positions can’t be saved for an example.')] : [el('section', { class: owner ? '' : 'wide-only' }, el('h2', {}, owner ? 'Tell the responders' : 'Response'), form),
                             ...(owner ? [] : [el('section', { class: 'phone-only' }, el('h2', {}, 'Latest response'), last, link(`site/${route.id}/update`, 'Post an update', { class: 'button' }))]),
                             el('section', { class: 'wide-only' }, el('h2', {}, 'Updates at this site'), log)])),
                         stageGuide()));
-                    return ({ site, responses }) => {
+                    return ({ site, responses, stages }) => {
+                        const list = R.listChecks(site);
+                        checks.hidden = !list.length;
+                        checks.lastChild.replaceChildren(...list.map(([name, text]) => el('div', {}, el('dt', {}, name), el('dd', {}, text))));
                         setText(heading, site.name);
                         spots.replaceChildren(spotTable(site));
-                        log.replaceChildren(...listResponses(responses));
+                        log.replaceChildren(...listLog(R.describeLog(responses, stages, now(), isFull)));
                         const [newest] = responses;
                         const text = newest && R.describeResponse(newest, now());
                         last.replaceChildren(...(text ? [el('b', {}, text.title), el('p', { class: 'small' }, `${text.who} · ${text.time}`)] : [el('p', {}, 'No updates yet.')]));
@@ -264,7 +279,7 @@ const AgniPlaces = (() => {
                 build() {
                     const log = el('ol', { class: 'log' });
                     root.append(el('section', {}, el('h2', {}, 'Updates at this site'), log), link(`site/${route.id}`, 'Back to site', { class: 'button' }));
-                    return ({ responses }) => log.replaceChildren(...listResponses(responses));
+                    return ({ responses, stages }) => log.replaceChildren(...listLog(R.describeLog(responses, stages, now(), isFull)));
                 }
             },
 
@@ -288,7 +303,28 @@ const AgniPlaces = (() => {
                     const message = createMessage();
                     const form = positionForm(message, () => page.refresh());
                     root.append(message.box, el('div', { class: 'forms' }, form.box));
-                    return nodes => form.setNodes(nodes.map(node => [`${node.site}/${node.node}`, `${node.siteName}, node ${node.id}${node.hasPosition ? '' : ', no position yet'}`]));
+                    return nodes => form.setNodes(nodes);
+                }
+            },
+
+            map: {
+                crumbs: ({ site }) => (site ? [['regions', 'All regions'], [`site/${site.code}`, site.name], [null, 'Node map']] : []),
+                head: ({ site }) => ({ theme: 'plain', headline: 'Where the nodes are', detail: site ? `Every node at ${site.name}, with its saved position. Open a node in Google Maps to find it.` : 'There is nothing set up here yet.' }),
+                build: buildMap
+            },
+
+            users: {
+                head: () => ({ theme: 'plain', headline: 'Users and roles', detail: 'Create accounts, set each person’s role, and give landowners their site.' }),
+                build: () => AgniUsers.build({ root, el, post, message: createMessage(), createSelect, input, makeForm, refresh: page.refresh, formatTime: time => R.clock(time, now()) })
+            },
+
+            // The same words for any other site, so that they do not tell which ones exist
+            noAccess: {
+                head: site => ({ theme: 'plain', headline: 'You can’t see this site', detail: `Your account can only see ${site.name}. If you think this is wrong, ask the project team to change your access.` }),
+                build() {
+                    const back = link(`site/${page.site}`, '', { class: 'button' });
+                    root.append(el('section', { class: 'narrow' }, back));
+                    return site => setText(back, `Back to ${site.name}`);
                 }
             }
         };
@@ -345,13 +381,43 @@ const AgniPlaces = (() => {
                 el('p', { class: 'small' }, 'Always confirm on the ground before you send people.'));
         }
 
-        function listResponses(responses, withSite = false) {
-            if (!responses.length) return [el('li', {}, 'No updates yet.')];
-            return responses.map(response => {
-                const text = R.describeResponse(response, now());
-                return el('li', {}, el('time', { datetime: response.time }, text.time),
-                    el('p', {}, el('b', {}, text.title), `, ${text.who}`, withSite ? ` at ${response.site.name}` : '', text.note ? `. ${text.note}` : ''));
-            });
+        function listLog(entries) {
+            if (!entries.length) return [el('li', {}, 'No updates yet.')];
+            return entries.map(({ at, time, title: what, who, note, where }) => el('li', {}, el('time', { datetime: at }, time),
+                el('p', {}, el('b', {}, what), `, ${who}`, where ? ` at ${where}` : '', note ? `. ${note}` : '')));
+        }
+        const listResponses = (responses, withSite) => listLog(responses.map(response =>
+            ({ at: response.time, ...R.describeResponse(response, now()), where: withSite ? response.site.name : '' })));
+
+        // ── Where the nodes are ───────────────────────
+        function buildMap() {
+            const choice = createSelect('Site');
+            choice.select.addEventListener('change', () => { location.hash = `map/${choice.select.value}`; });
+            const preview = el('div', { class: 'pins', 'aria-hidden': 'true' });
+            const previewBox = el('section', {}, preview, el('p', { class: 'small' }, 'Map preview. The real map opens in Google Maps.'));
+            const heading = el('h2');
+            const list = el('ul', { class: 'panel place-list' });
+            root.append(el('div', { class: 'narrow' }, choice.select), el('div', { class: 'columns' }, previewBox,
+                el('section', {}, heading, list, el('p', { class: 'small' }, 'Positions are saved by the installer when each node is set up.'))));
+            return ({ sites, site }) => {
+                choice.setItems(sites.map(({ code, name }) => [code, `${name} (${code})`]));
+                if (!site) return;
+                choice.select.value = site.code;
+                const places = R.listPlaces(site);
+                const pins = R.layoutPins(places);
+                previewBox.hidden = !pins.length;
+                preview.replaceChildren(drawHills(), ...pins.map(({ place, left, top }) => {
+                    const pin = el('span', { class: 'pin', 'data-stage': R.STAGES[place.stage].key }, el('i', { class: 'dot' }), place.name);
+                    pin.style.left = `${left * 100}%`;
+                    pin.style.top = `${top * 100}%`;
+                    return pin;
+                }));
+                setText(heading, `Nodes at ${site.name}`);
+                list.replaceChildren(...places.map(place => el('li', {},
+                    el('div', { class: 'card-head' }, el('b', {}, place.name), el('span', { class: 'stage' }, stageDot(place.stage), place.state)),
+                    el('p', { class: 'small' }, [place.note, place.position && R.showCoordinates(place.position)].filter(Boolean).join(' · ')),
+                    place.mapUrl ? el('a', { href: place.mapUrl, target: '_blank', rel: 'noopener noreferrer', class: 'maps', 'aria-label': `Open ${place.name} in Google Maps` }, 'Open in Google Maps') : el('p', { class: 'small' }, 'Position not recorded yet'))));
+            };
         }
 
         function responseForm(code) {
@@ -451,7 +517,17 @@ const AgniPlaces = (() => {
         }
 
         function positionForm(message, changed) {
+            const site = createSelect('Site');
             const node = createSelect('Node');
+            const accuracy = el('p', { class: 'small', role: 'status' }, 'GPS accuracy: save when it is under 10 m.');
+            const note = input('Notes (optional), e.g. on a post, 2.5 m above ground', { maxlength: '200' });
+            let nodes = [];
+            const chosen = () => (node.select.value ? `${site.select.value}/${node.select.value}` : '');
+            // The central node is always there, so it is offered at every site
+            const listNodes = () => node.setItems(site.select.value ? [
+                ...nodes.filter(item => item.site === site.select.value).map(item => [String(item.node), `Node ${item.node}, shown as ${item.id}${item.hasPosition === false ? ', no position yet' : ''}`]), [R.CENTRAL, 'Central node']
+            ] : []);
+            const nameButton = () => setText(box.querySelector('[type="submit"]'), chosen() ? `Save position for ${R.nodeName(...chosen().split('/'))}` : 'Save position');
             const lat = input('Latitude, for example 7.1235', { inputmode: 'decimal' });
             const lon = input('Longitude, for example 80.6543', { inputmode: 'decimal' });
             const height = input('Height above sea, in metres', { inputmode: 'decimal' });
@@ -469,6 +545,7 @@ const AgniPlaces = (() => {
                     lat.value = coords.latitude.toFixed(6);
                     lon.value = coords.longitude.toFixed(6);
                     height.value = coords.altitude === null ? '' : String(Math.round(coords.altitude));
+                    accuracy.textContent = `GPS accuracy: ${R.describeAccuracy(coords.accuracy)}`;
                     message.show(`Filled in, accurate to about ${Math.round(coords.accuracy)} m. ${coords.altitude === null ? 'This device gave no height, so type it.' : 'Check the height, because a phone can be off by many metres.'}`, true);
                 }, () => {
                     locate.disabled = false;
@@ -478,18 +555,35 @@ const AgniPlaces = (() => {
 
             const box = makeForm({
                 heading: 'Record a node position', note: 'Do this standing next to the node. Use the phone GPS, or type the numbers.', action: 'Save position',
-                fields: [node.select, locate, lat, lon, height],
+                fields: [site.select, node.select, locate, lat, lon, height, accuracy, note],
                 async send() {
-                    const body = { lat: R.toNumber(lat.value), lon: R.toNumber(lon.value), height: R.toNumber(height.value) };
-                    const attempt = JSON.stringify([node.select.value, body]);
-                    const result = await post(`/api/nodes/${node.select.value}/position`, attempt === refused ? { ...body, confirm: true } : body);
+                    const body = { lat: R.toNumber(lat.value), lon: R.toNumber(lon.value), height: R.toNumber(height.value), ...(note.value.trim() && { note: note.value.trim() }) };
+                    const attempt = JSON.stringify([chosen(), body]);
+                    const result = await post(`/api/nodes/${chosen()}/position`, attempt === refused ? { ...body, confirm: true } : body);
                     refused = result.body.needsConfirm ? attempt : null;
                     return result;
                 },
                 done: body => `Position of ${body.node} saved. ${body.first ? 'This is its first position.' : `It moved ${body.distanceMetres} m.`}`
             }, message);
-            node.select.addEventListener('change', changed);
-            return { box, setNodes: node.setItems, chosen: () => node.select.value };
+            site.select.addEventListener('change', () => {
+                listNodes();
+                nameButton();
+                changed();
+            });
+            node.select.addEventListener('change', () => {
+                nameButton();
+                changed();
+            });
+            return {
+                box, chosen,
+                // items: { site, siteName, node, id, hasPosition }. sites adds those without a node.
+                setNodes(items, sites = []) {
+                    nodes = items;
+                    site.setItems([...new Map([...sites.map(({ code, name }) => [code, name]), ...items.map(item => [item.site, item.siteName])])].map(([code, name]) => [code, `${name} (${code})`]));
+                    listNodes();
+                    nameButton();
+                }
+            };
         }
 
         function buildStructure() {
@@ -501,6 +595,8 @@ const AgniPlaces = (() => {
             const code = input('Site code, 2 to 4 letters or digits', { maxlength: '4', autocapitalize: 'characters' });
             const number = input('Node number, 1 to 7', { inputmode: 'numeric' });
             const placeName = input('Plain place name, for example: near the gate');
+            const contactSite = createSelect('Site of this contact');
+            const phone = input('Phone number, such as 077 123 4567', { type: 'tel' });
             const tree = el('ul', { class: 'panel tree' });
             const history = el('ol', { class: 'log' });
             const unassigned = el('section');
@@ -532,7 +628,16 @@ const AgniPlaces = (() => {
                     heading: 'Add a node', note: 'Number 1 to 7. Record its position below, standing next to it.', fields: [site.select, number, placeName], action: 'Add node',
                     body: () => ({ site: site.select.value, node: R.toNumber(number.value), place: placeName.value.trim() }), done: body => `${body.id} was added.`
                 }),
-                position.box),
+                position.box,
+                makeForm({
+                    heading: 'Site contact', note: 'Whom to call when there may be a fire. Only admins, primary contacts and the landowner of this site see it. Leave it empty to remove the number.', fields: [contactSite.select, phone], action: 'Save contact',
+                    async send() {
+                        const number = AgniAccess.toPhone(phone.value);
+                        if (phone.value.trim() && !number) return { ok: false, body: { error: 'Give a phone number, such as 077 123 4567 or +94 77 123 4567.' } };
+                        return post('/api/admin/contacts', { site: contactSite.select.value, phone: number });
+                    },
+                    done: body => (body.phone ? `The contact of ${body.site} is now ${body.phone}.` : `${body.site} has no contact now.`)
+                }, message)),
             el('section', {}, el('h2', {}, 'Everything set up'), tree), unassigned,
             el('section', {}, el('h2', {}, 'Position history'), el('p', { class: 'sub' }, 'Of the node chosen under Record a node position. Newest first.'), history));
 
@@ -543,9 +648,10 @@ const AgniPlaces = (() => {
                 region.setItems(regions.map(item => [item.id, item.name]));
                 village.setItems(villages.map(item => [item.id, `${item.region.name} › ${item.name}`]));
                 site.setItems(sites.map(item => [item.code, `${item.name} (${item.code})`]));
-                position.setNodes(sites.flatMap(item => item.nodes.map(node => [`${item.code}/${node.node}`, `${item.name}, node ${node.id}`])));
+                contactSite.setItems(sites.map(item => [item.code, `${item.name} (${item.code})`]));
+                position.setNodes(sites.flatMap(item => item.nodes.map(node => ({ ...node, site: item.code, siteName: item.name, hasPosition: Boolean(node.position) }))), sites);
                 tree.replaceChildren(...regions.map(item => branch(item.name, 'Region', item.villages.map(child => branch(child.name, 'Village',
-                    child.sites.map(one => branch(one.name, [`Site ${one.code}`, ...one.nodes.map(node => node.id)].join(' · '))))))));
+                    child.sites.map(one => branch(one.name, [`Site ${one.code}`, ...one.nodes.map(node => node.id), ...(one.contact ? [`contact ${one.contact}`] : [])].join(' · '))))))));
                 unassigned.replaceChildren(...(others.length ? [el('h2', {}, 'Unassigned'), el('p', { class: 'sub' }, 'Codes in the sheet that belong to no site. Only admins see them.'),
                     el('ul', { class: 'panel tree' }, ...others.map(item => branch(item.code === 'UNKNOWN' ? 'Rows without a site code' : item.code, `${R.STAGES[item.stage].name} · ${item.nodes.length} node${item.nodes.length === 1 ? '' : 's'} · ${checkIn(item.lastCheckIn)}`)))] : []));
                 showHistory();
@@ -554,9 +660,9 @@ const AgniPlaces = (() => {
 
         // ── Navigation ────────────────────────────────
         const MENU = {
-            admin: [['regions', 'All regions'], ['live', 'Live'], ['history', 'History'], ['alerts', 'Alerts'], ['updates', 'Updates'], ['about', 'About the project'], ['structure', 'Structure']],
-            primary: [['regions', 'All regions'], ['live', 'Live'], ['history', 'History'], ['alerts', 'Alerts'], ['updates', 'Updates'], ['about', 'About the project']],
-            secondary: [['regions', PHONE.matches ? 'Sites' : 'All regions'], ['updates', 'Updates'], ['about', PHONE.matches ? 'About' : 'About the project']],
+            admin: [['regions', 'All regions'], ['live', 'Live'], ['history', 'History'], ['alerts', 'Alerts'], ['updates', 'Updates'], ['map', 'Node map'], ['about', 'About the project'], ['structure', 'Structure'], ...(page.usersEnabled ? [['users', 'Users and access']] : [])],
+            primary: [['regions', 'All regions'], ['live', 'Live'], ['history', 'History'], ['alerts', 'Alerts'], ['updates', 'Updates'], ['map', 'Node map'], ['about', 'About the project']],
+            secondary: [['regions', PHONE.matches ? 'Sites' : 'All regions'], ['updates', 'Updates'], ...(PHONE.matches ? [] : [['map', 'Node map']]), ['about', PHONE.matches ? 'About' : 'About the project']],
             landowner: [['site', 'My site'], ['updates', 'Updates'], ['about', PHONE.matches ? 'About' : 'About the project']],
             installer: [['positions', 'Node positions'], ['about', 'About the project']]
         };
@@ -582,7 +688,7 @@ const AgniPlaces = (() => {
 
         function menuItem() {
             if (['region', 'village', 'site', 'update'].includes(route.name)) return page.role === 'landowner' ? 'site' : 'regions';
-            return route.name === 'sent' ? 'updates' : route.name;
+            return { sent: 'updates', noAccess: 'site' }[route.name] || route.name;
         }
 
         // ── Loading and showing ───────────────────────

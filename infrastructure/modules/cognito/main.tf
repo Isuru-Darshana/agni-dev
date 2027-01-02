@@ -144,6 +144,25 @@ resource "aws_cognito_user_pool_domain" "this" {
   user_pool_id = aws_cognito_user_pool.this[each.key].id
 }
 
+# The colours of the dashboard. Cognito only accepts its own class names here.
+resource "aws_cognito_user_pool_ui_customization" "this" {
+  for_each = local.pools
+
+  # The pages must exist first
+  user_pool_id = aws_cognito_user_pool_domain.this[each.key].user_pool_id
+
+  css = <<-CSS
+    .background-customizable { background-color: #ffffff; }
+    .banner-customizable { background-color: #dbede3; }
+    .label-customizable { color: #16302b; font-weight: 600; }
+    .textDescription-customizable { color: #16302b; }
+    .inputField-customizable { height: 44px; color: #16302b; border: 1px solid #8b9a95; }
+    .submitButton-customizable { height: 48px; color: #ffffff; background-color: #16302b; }
+    .submitButton-customizable:hover { color: #ffffff; background-color: #2c5f51; }
+    .errorMessage-customizable { color: #8a1f12; background-color: #f5d6c9; border: 1px solid #c2321f; }
+  CSS
+}
+
 resource "aws_cognito_user_group" "admin" {
   name         = "admin"
   description  = "Everything, all sites, bench tests included"

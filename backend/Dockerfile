@@ -10,7 +10,7 @@ WORKDIR /app
 # Pick up security fixes released since the base image was built
 RUN apk upgrade --no-cache
 COPY --from=dependencies /app/node_modules ./node_modules
-COPY server.js auth.js structure.js store.js hierarchy.js examples.js structure.json example-sites.json ./
+COPY server.js auth.js structure.js store.js hierarchy.js examples.js users.js structure.json example-sites.json ./
 COPY package.json ./
 # The app runs with node directly, so drop the package managers and their dependencies
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \

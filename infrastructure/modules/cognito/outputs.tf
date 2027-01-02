@@ -8,3 +8,7 @@ output "backend_settings" {
     }
   ]...)
 }
+
+output "users_pool_arn" {
+  value = aws_cognito_user_pool.this["users"].arn
+}

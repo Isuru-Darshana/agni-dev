@@ -82,6 +82,12 @@ variable "signup_enabled" {
   default     = false
 }
 
+variable "user_admin_enabled" {
+  description = "Let an admin create accounts and set roles on the dashboard. Needs hierarchy_enabled as well. Gives the backend access to the users pool"
+  type        = bool
+  default     = false
+}
+
 variable "hierarchy_enabled" {
   description = "Show regions, villages, sites and responses. Needs auth_enabled as well. Only reaches the running service with the manual step in the README"
   type        = bool
