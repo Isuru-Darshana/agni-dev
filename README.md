@@ -41,11 +41,11 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 331 passing |
+| Test Cases | 334 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
-| Branch Coverage | 97.06% |
+| Branch Coverage | 97.12% |
 
 ---
 
@@ -101,7 +101,7 @@ agni-dev/
 │   ├── Dockerfile              # Multi-stage container build
 │   └── tests/
 │       ├── api.test.js         # Backend API tests (124 tests)
-│       ├── access.test.js      # Who may use which route (114 tests)
+│       ├── access.test.js      # Who may use which route (117 tests)
 │       ├── signin.test.js      # Dashboard sign-in and limited views (36 tests)
 │       └── status.test.js      # Dashboard status rule tests (57 tests)
 │
@@ -154,11 +154,11 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 331 test cases in 4 files
+- 334 test cases in 4 files
 - 100% statement coverage
 - 100% function coverage
 - 100% line coverage
-- 97.06% branch coverage
+- 97.12% branch coverage
 
 #### 2. Security Pipeline (`security.yml`)
 
@@ -298,6 +298,7 @@ Off by default. While `AUTH_ENABLED` is not `true`, every route works without a 
 - **Public stage** is the worst stage of the online nodes. A node that went silent at Elevated or Critical still counts for 24 hours. With no current data it is `UNKNOWN`.
 - **Public site names** are set in `PUBLIC_SITE_NAMES` in `server.js`. Other sites show as "Agni Guard site". Never use the name of a village, property or resort.
 - **Tokens** stay in the page's memory and are never stored or logged. Reloading the page means signing in again.
+- **Rate limit:** 600 requests a minute for each visitor on `/api`, counted per running task. More get 429. There is no limit while sign-in is off.
 - **WebSocket:** the server does not start while sign-in is on, because it has no sign-in of its own. The dashboard doesn't use it.
 
 #### Turning it on
@@ -392,7 +393,7 @@ npm test
 File       | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
 -----------|---------|----------|---------|---------|------------------
 auth.js    |   100   |   100    |   100   |   100   |
-server.js  |   100   |  96.50   |   100   |   100   | (short-circuit ||)
+server.js  |   100   |  96.58   |   100   |   100   | (short-circuit ||)
 ```
 
 ### Test Stack
@@ -428,13 +429,13 @@ server.js  |   100   |  96.50   |   100   |   100   | (short-circuit ||)
 | Nodes at several sites | 3 | Same node ID at two sites, rows without a site |
 | Aggregate from NodeData | 15 | Latest reading per node, silent nodes, repeated uploads |
 | Dashboard status rules | 57 | Stages, silent nodes, sites, wind, alerts, daily summary, CSV export |
-| Access (`access.test.js`) | 114 | 401 and 403 for each role and route, own site only, public routes, the switch |
+| Access (`access.test.js`) | 117 | 401 and 403 for each role and route, own site only, public routes, rate limit, the switch |
 | Dashboard sign-in (`signin.test.js`) | 36 | PKCE, tokens never stored, renewal, view of each role |
-| **Total** | **331** | |
+| **Total** | **334** | |
 
 ### Coverage Strategy
 
-Coverage is for `backend/server.js` and `backend/auth.js` only. Branch coverage of 97.06% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
+Coverage is for `backend/server.js` and `backend/auth.js` only. Branch coverage of 97.12% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
 
 ---
 
