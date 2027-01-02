@@ -302,6 +302,49 @@ describe('Access with the switch on', () => {
   });
 });
 
+describe('Rate limit', () => {
+  const from = (path, addresses, token) => {
+    const call = request(app).get(path).set('X-Forwarded-For', addresses);
+    return token ? call.set('Authorization', `Bearer ${token}`) : call;
+  };
+  afterEach(() => {
+    app.setRequestLimitForTest();
+    app.setAuthForTest({});
+  });
+
+  test('with sign-in on, each visitor has a fixed number of requests, as CloudFront reports them', async () => {
+    app.setAuthForTest(SETTINGS).cacheKeysForTest(jwks);
+    app.setRequestLimitForTest(2);
+    expect((await from('/api/me', '203.0.113.1, 130.176.0.1', TOKENS.primary)).statusCode).toBe(200);
+    // Attempts without a good token count as well
+    expect((await from('/api/me', '203.0.113.1, 130.176.0.2', 'guess')).statusCode).toBe(401);
+    const res = await from('/api/me', '203.0.113.1, 130.176.0.1', TOKENS.primary);
+    expect([res.statusCode, res.body]).toEqual([429, { error: 'Too many requests. Wait a minute and try again' }]);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+    // Another route does not help, and neither does a made-up first address
+    expect((await from('/api/public/status', '203.0.113.1, 130.176.0.1')).statusCode).toBe(429);
+    expect((await from('/api/me', '9.9.9.9, 203.0.113.1, 130.176.0.1', TOKENS.primary)).statusCode).toBe(429);
+    // Other visitors and the health check are not affected
+    expect((await from('/api/me', '203.0.113.2, 130.176.0.1', TOKENS.primary)).statusCode).toBe(200);
+    expect((await from('/health', '203.0.113.1, 130.176.0.1')).statusCode).toBe(200);
+  });
+
+  test('with sign-in off, nothing is limited and no header is added', async () => {
+    app.setRequestLimitForTest(1);
+    for (let i = 0; i < 3; i++) {
+      const res = await from('/api/status', '203.0.113.9, 130.176.0.1');
+      expect(res.statusCode).toBe(200);
+      expect(Object.keys(res.headers).filter(name => name.startsWith('ratelimit'))).toEqual([]);
+    }
+  });
+
+  test('the limit leaves room for a dashboard that asks every 15 seconds', async () => {
+    app.setAuthForTest(SETTINGS).cacheKeysForTest(jwks);
+    expect((await from('/api/me', '203.0.113.20, 130.176.0.1', TOKENS.primary)).headers['ratelimit-limit']).toBe('600');
+  });
+});
+
 describe('The switch', () => {
   test.each([[undefined], [''], ['false'], ['FALSE']])('AUTH_ENABLED=%p is off', value => {
     expect(createAuth({ AUTH_ENABLED: value }).enabled).toBe(false);

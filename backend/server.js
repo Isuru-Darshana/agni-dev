@@ -1,6 +1,7 @@
 process.env.NODE_ENV = process.env.NODE_ENV || 'development';
 
 const express = require('express');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { GoogleSpreadsheet } = require('google-spreadsheet');
 const { JWT } = require('google-auth-library');
 const cors = require('cors');
@@ -418,11 +419,29 @@ function summarise(allRows, isInRange) {
 
 // ── REST API Endpoints ────────────────────────────────
 
+// Checking a token costs work, so each visitor gets a fixed number of requests a minute. Only while sign-in is on.
+// CloudFront adds the visitor's address and the load balancer then adds CloudFront's, so the visitor is second from the end.
+// Without this, everyone behind CloudFront would count as one visitor.
+const REQUESTS_PER_MINUTE = 600;
+let requestsPerMinute = REQUESTS_PER_MINUTE;
+const visitorLimit = rateLimit({
+  windowMs: 60000,
+  limit: () => requestsPerMinute,
+  skip: () => !auth.enabled,
+  keyGenerator: req => ipKeyGenerator((req.get('X-Forwarded-For') || '').split(',').at(-2)?.trim() || req.ip),
+  message: { error: 'Too many requests. Wait a minute and try again' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { xForwardedForHeader: false }
+});
+
 // Readings change all the time, so browsers and CloudFront must not keep them
 app.use('/api', (req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });
+
+app.use('/api', visitorLimit);
 
 // Bench test rows are left out everywhere, unless a request asks for them with ?includeTest=1
 app.use('/api', (req, res, next) => {
@@ -640,6 +659,9 @@ if (process.env.NODE_ENV !== 'test') {
 app.setTestMode = (ready = true) => {
   sheetsReady = ready;
   if (ready) doc = new GoogleSpreadsheet();
+};
+app.setRequestLimitForTest = (limit = REQUESTS_PER_MINUTE) => {
+  requestsPerMinute = limit;
 };
 app.getDoc = () => doc;
 app.setAuthForTest = env => {
