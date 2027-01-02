@@ -29,12 +29,21 @@ function readAccount(claims) {
   return { id: claims.sub, organisation: names.length === 1 && names[0] ? names[0][1].replace(/_/g, ' ') : null };
 }
 
+// People may ask for an account while this is on. Only the users pool allows it, and an account without a group may do nothing.
+// The page sends the form straight to Cognito, so no password comes through here.
+function readSignUp(env) {
+  const value = (env.SIGNUP_ENABLED || 'false').toLowerCase();
+  if (!['true', 'false'].includes(value)) throw new Error('SIGNUP_ENABLED must be true or false');
+  return value === 'true';
+}
+
 const REFUSED = { error: 'Your account cannot use this' };
 
 // access: path below /api → roles that may use it. A path that is not in it is closed.
 function createAuth(env, access = new Map()) {
   const value = (env.AUTH_ENABLED || 'false').toLowerCase();
   if (!['true', 'false'].includes(value)) throw new Error('AUTH_ENABLED must be true or false');
+  const signUpOpen = readSignUp(env);
   if (value === 'false') {
     return {
       enabled: false,
@@ -90,7 +99,9 @@ function createAuth(env, access = new Map()) {
       signIn: {
         admin: { url: env.ADMIN_LOGIN_URL, clientId: env.ADMIN_CLIENT_ID },
         user: { url: env.USER_LOGIN_URL, clientId: env.USER_CLIENT_ID }
-      }
+      },
+      // A pool ID starts with its region
+      ...(signUpOpen && { signUp: { url: `https://cognito-idp.${env.USER_POOL_ID.split('_')[0]}.amazonaws.com/`, clientId: env.USER_CLIENT_ID } })
     },
     async guard(req, res, next) {
       if (!await identify(req, res)) return;

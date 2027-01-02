@@ -41,11 +41,11 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 750 passing |
+| Test Cases | 802 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
-| Branch Coverage | 98.55% |
+| Branch Coverage | 98.56% |
 
 ---
 
@@ -110,6 +110,7 @@ agni-dev/
 │       ├── access.test.js      # Who may use which route (114 tests)
 │       ├── signin.test.js      # Dashboard sign-in and limited views (36 tests)
 │       ├── hierarchy.test.js   # Region, response and position routes for each role (274 tests)
+│       ├── request-access.test.js # Requests for an account (52 tests)
 │       ├── examples.test.js    # Example places and what they must never touch (50 tests)
 │       ├── structure.test.js   # Structure file and worst stage (35 tests)
 │       ├── regions.test.js     # Wording, map and addresses of the region pages (60 tests)
@@ -121,6 +122,7 @@ agni-dev/
 │   │   └── styles.css          # Dashboard styles
 │   └── js/
 │       ├── app.js              # Dashboard logic + API integration
+│       ├── access.js           # Form to ask for an account
 │       ├── regions.js          # Wording and map rules of the region pages
 │       └── places.js           # Region, village, site and structure pages
 │
@@ -167,11 +169,11 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 750 test cases in 8 files
+- 802 test cases in 9 files
 - 100% statement coverage
 - 100% function coverage
 - 100% line coverage
-- 98.55% branch coverage
+- 98.56% branch coverage
 
 #### 2. Security Pipeline (`security.yml`)
 
@@ -327,6 +329,30 @@ Needs the Cognito resources from Terraform, and a deployed release that includes
 
 Later deploys keep the setting, because each one copies the running revision. To turn it off, set `auth_enabled = false` and repeat steps 1 and 3. If a setting is missing, the backend refuses to start and ECS returns to the previous revision.
 
+### Requests for an account
+
+Off by default. While `SIGNUP_ENABLED` is not `true`, only an admin can create accounts. It has no effect while `AUTH_ENABLED` is off.
+
+With it on, visitors get a "Request access" button. The form goes straight from the browser to Cognito, so this backend never sees the password. It may write only the name, phone number, `custom:requested_role` (64 characters) and `custom:organisation` (256). The email is the user name, and the form can't write it as a field.
+
+**A request gives no access.** The two custom fields are information for the admin. An account without a group gets 403 everywhere.
+
+To approve one in the Cognito console, pool `agni-guard-users`:
+
+1. Find an office or station number yourself and call it. Don't use the phone number or email from the form.
+2. Add the groups for the requested role:
+
+   | Requested role | Groups |
+   |----------------|--------|
+   | Landowner | `landowner` and one `site-XX` |
+   | Police, Fire brigade, Armed forces | `secondary` |
+   | Forest Department, Disaster Management Centre, Meteorological Department | `primary` |
+   | Other | None until it is decided |
+
+`admin` and `installer` are never offered in the form. The admin pool never accepts requests.
+
+To open it, set `signup_enabled = true` and follow the steps under [Turning it on](#turning-it-on). Once the user pool exists, Cognito can't rename or remove the two custom fields or change their length, so check them before the first apply. Cognito's built-in email sends about 50 messages a day.
+
 ### Regions, villages, sites and responses
 
 Off by default. While `HIERARCHY_ENABLED` is not `true`, these routes return 404 and the dashboard looks as before. Apart from the public map, they need a verified sign-in. While `AUTH_ENABLED` is off they return 401.
@@ -472,6 +498,7 @@ structure.js |   100   |   100    |   100   |   100   |
 - **Framework:** Jest
 - **HTTP Testing:** Supertest
 - **Mocking:** Jest mocks + google-auth-library mock
+- **Page tests:** jsdom runs the real dashboard against the real backend
 - **Coverage:** Istanbul (NYC)
 
 ### Test Suites
@@ -506,11 +533,12 @@ structure.js |   100   |   100    |   100   |   100   |
 | Regions and responses (`hierarchy.test.js`) | 274 | Each role on each route, own site only, validation, 100 m check, append-only log, both switches |
 | Region pages (`regions.test.js`) | 60 | Map, wording for each level, addresses each role can open |
 | Example places (`examples.test.js`) | 50 | Who sees them, no effect on real places, codes that start with X |
-| **Total** | **750** | |
+| Requests for an account (`request-access.test.js`) | 52 | The switch, no access from a request, only the allowed fields, the form in a pretend browser |
+| **Total** | **802** | |
 
 ### Coverage Strategy
 
-Coverage is for the backend files only. Branch coverage of 98.55% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
+Coverage is for the backend files only. Branch coverage of 98.56% reflects JavaScript short-circuit evaluation patterns such as `parseFloat(x) || 0` where the falsy branch handles invalid sensor readings. All business logic paths, error handlers, API endpoints, and data parsing functions are fully covered at the statement, function, and line level.
 
 ---
 

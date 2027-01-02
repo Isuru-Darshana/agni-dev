@@ -79,6 +79,8 @@ const AgniSignIn = (() => {
             get site() { return account.site; },
             // Whether the backend has regions, villages and sites switched on
             get hierarchy() { return Boolean(config && config.hierarchyEnabled); },
+            // Where a request for an account goes, or null while sign-up is closed
+            get signUp() { return (config && config.signUp) || null; },
             fetch: fetchWithToken,
 
             // Works out the view. Throws when the backend can't be reached, and can then be called again.

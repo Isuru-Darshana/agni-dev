@@ -76,6 +76,12 @@ variable "auth_enabled" {
   default     = false
 }
 
+variable "signup_enabled" {
+  description = "Let people ask for an account. Needs auth_enabled as well. An account without a group can do nothing"
+  type        = bool
+  default     = false
+}
+
 variable "hierarchy_enabled" {
   description = "Show regions, villages, sites and responses. Needs auth_enabled as well. Only reaches the running service with the manual step in the README"
   type        = bool
