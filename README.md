@@ -41,7 +41,7 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 910 passing |
+| Test Cases | 911 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
@@ -111,7 +111,7 @@ agni-dev/
 │       ├── access.test.js      # Who may use which route (114 tests)
 │       ├── signin.test.js      # Dashboard sign-in and limited views (36 tests)
 │       ├── hierarchy.test.js   # Region, response and position routes for each role (274 tests)
-│       ├── request-access.test.js # Requests for an account (52 tests)
+│       ├── request-access.test.js # Requests for an account (53 tests)
 │       ├── users.test.js       # Accounts and roles (55 tests)
 │       ├── site-pages.test.js  # Contacts, node map, stage log and the pages that show them (53 tests)
 │       ├── examples.test.js    # Example places and what they must never touch (50 tests)
@@ -173,7 +173,7 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 910 test cases in 11 files
+- 911 test cases in 11 files
 - 100% statement coverage
 - 100% function coverage
 - 100% line coverage
@@ -553,10 +553,10 @@ structure.js |   100   |   100    |   100   |   100   |
 | Regions and responses (`hierarchy.test.js`) | 274 | Each role on each route, own site only, validation, 100 m check, append-only log, both switches |
 | Region pages (`regions.test.js`) | 60 | Map, wording for each level, addresses each role can open |
 | Example places (`examples.test.js`) | 50 | Who sees them, no effect on real places, codes that start with X |
-| Requests for an account (`request-access.test.js`) | 52 | The switch, no access from a request, only the allowed fields, the form in a pretend browser |
+| Requests for an account (`request-access.test.js`) | 53 | The switch, no access from a request, only the allowed fields, the form in a pretend browser |
 | Accounts (`users.test.js`) | 55 | The switch, who may use it, every refusal, the order of changes, the log |
 | Site pages (`site-pages.test.js`) | 53 | Contacts, central node, stage log, wind, and each new page in a pretend browser |
-| **Total** | **910** | |
+| **Total** | **911** | |
 
 ### Coverage Strategy
 

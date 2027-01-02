@@ -424,7 +424,7 @@ const AgniPlaces = (() => {
             let chosen = null;
             let sending = false;
             const message = createMessage();
-            const note = el('textarea', { maxlength: '200', rows: '2', placeholder: 'For example: 2 vehicles, about 20 minutes' });
+            const note = el('textarea', { maxlength: '200', rows: '2', placeholder: 'For example: 2 vehicles, about 20 minutes', 'aria-describedby': 'noteHelp' });
             const send = el('button', { class: 'button', type: 'submit' }, 'Send update');
             const buttons = R.statesFor(page.role).map(([state, label]) => {
                 const button = el('button', { type: 'button', 'aria-pressed': 'false' }, label);
@@ -436,7 +436,7 @@ const AgniPlaces = (() => {
             });
             const form = el('form', { class: 'respond' }, message.box,
                 el('fieldset', {}, el('legend', {}, 'What is happening?'), el('div', { class: 'choices' }, ...buttons)),
-                el('label', {}, 'Note (optional)', note), el('p', { class: 'small' }, SHOWN_TO), send);
+                el('label', {}, 'Note (optional)', note), el('p', { id: 'noteHelp', class: 'small' }, 'Do not put phone numbers here.'), el('p', { class: 'small' }, SHOWN_TO), send);
             form.addEventListener('submit', async event => {
                 event.preventDefault();
                 if (sending) return;
