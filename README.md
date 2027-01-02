@@ -41,7 +41,7 @@ AGNI GUARD is a wireless sensor network (WSN) designed for wildfire detection in
 | Packet Delivery Rate | 100% |
 | Battery Life (edge node) | > 72 hours |
 | System Uptime | 99.9% (AWS Fargate) |
-| Test Cases | 911 passing |
+| Test Cases | 913 passing |
 | Statement Coverage | 100% |
 | Function Coverage | 100% |
 | Line Coverage | 100% |
@@ -102,6 +102,7 @@ agni-dev/
 │   ├── structure.json          # The regions, villages, sites and nodes to start from
 │   ├── examples.js             # Made-up example places, off by default
 │   ├── users.js                # Accounts in the users pool, off by default
+│   ├── team.json               # Who made this, for the page About
 │   ├── example-sites.json      # The example places and their scripted readings
 │   ├── store.js                # DynamoDB table for what people add
 │   ├── package.json            # Dependencies and scripts
@@ -113,7 +114,7 @@ agni-dev/
 │       ├── hierarchy.test.js   # Region, response and position routes for each role (274 tests)
 │       ├── request-access.test.js # Requests for an account (53 tests)
 │       ├── users.test.js       # Accounts and roles (55 tests)
-│       ├── site-pages.test.js  # Contacts, node map, stage log and the pages that show them (53 tests)
+│       ├── site-pages.test.js  # Contacts, node map, stage log and the pages that show them (55 tests)
 │       ├── examples.test.js    # Example places and what they must never touch (50 tests)
 │       ├── structure.test.js   # Structure file and worst stage (35 tests)
 │       ├── regions.test.js     # Wording, map and addresses of the region pages (60 tests)
@@ -173,7 +174,7 @@ Push/PR → Install Dependencies → Lint (ESLint)
 
 **Test Results:**
 
-- 911 test cases in 11 files
+- 913 test cases in 11 files
 - 100% statement coverage
 - 100% function coverage
 - 100% line coverage
@@ -376,6 +377,7 @@ Off by default. While `HIERARCHY_ENABLED` is not `true`, these routes return 404
 | Method | Endpoint | Roles | Description |
 |--------|----------|-------|-------------|
 | GET | `/api/public/regions` | everyone | `id`, `name`, `stage`, `lastUpdate` and a rough `mapPosition` of each region. Nothing else |
+| GET | `/api/public/team` | everyone | Names of the team and the supervisors, for the page About |
 | GET | `/api/regions` | admin, primary, secondary | Regions with worst stage and counts. Admins also get `unassigned` site codes |
 | GET | `/api/regions/:id`, `/api/villages/:id` | admin, primary, secondary | The same, with the villages or sites in it |
 | GET | `/api/sites` | admin, primary, secondary | All sites in one list |
@@ -555,8 +557,8 @@ structure.js |   100   |   100    |   100   |   100   |
 | Example places (`examples.test.js`) | 50 | Who sees them, no effect on real places, codes that start with X |
 | Requests for an account (`request-access.test.js`) | 53 | The switch, no access from a request, only the allowed fields, the form in a pretend browser |
 | Accounts (`users.test.js`) | 55 | The switch, who may use it, every refusal, the order of changes, the log |
-| Site pages (`site-pages.test.js`) | 53 | Contacts, central node, stage log, wind, and each new page in a pretend browser |
-| **Total** | **911** | |
+| Site pages (`site-pages.test.js`) | 55 | Contacts, central node, stage log, wind, and each new page in a pretend browser |
+| **Total** | **913** | |
 
 ### Coverage Strategy
 

@@ -6,6 +6,7 @@ const S = require('./structure');
 const { createStore } = require('./store');
 const { createExamples, markExamples } = require('./examples');
 const { createUsers } = require('./users');
+const team = require('./team.json');
 
 const ROLE_NAMES = new Map([
   ['admin', 'Project team'], ['primary', 'Forest Department'], ['secondary', 'Police or fire brigade'], ['landowner', 'Landowner'], ['installer', 'Installer']
@@ -17,7 +18,7 @@ const LANDOWNER_STATES = ['Seen', 'Arrived', 'Fire confirmed', 'False alarm'];
 const MAX_NOTE = 200;
 const CONFIRM_ABOVE_METRES = 100;
 const BODY_LIMIT = '2kb';
-const NEW_PATHS = /^\/(public\/regions|regions|villages|sites|nodes|admin|examples)(\/|$)/i;
+const NEW_PATHS = /^\/(public\/regions|public\/team|regions|villages|sites|nodes|admin|examples)(\/|$)/i;
 const SITE_NOTE = 'The site code must match the SITE_ID that the firmware of this site is built with. Landowners also need the sign-in group of the site.';
 
 // An answer other than success
@@ -215,11 +216,14 @@ function createHierarchy(env, options) {
   sendExamples('/villages/:id', ({ villages }, req) => showVillage(pick(villages, req.params.id, true), req.user.role));
   sendExamples('/sites/:code', ({ sites }, req) => showSite(pick(sites, req.params.code, true), req.user.role));
 
-  // ── Public: regions only ────────────────────────────
+  // ── Public: regions and the team ────────────────────
   router.get('/public/regions', perVisitor, noStore, run(async (req, res) => {
     const { regions } = await getTree(false);
     res.json(regions.map(({ id, name, stage, lastCheckIn, mapPosition }) => ({ id, name, stage, lastUpdate: toTime(lastCheckIn), mapPosition })));
   }));
+
+  // Who made this, for the page About. Not in the page itself, so that it is nowhere to be read while this is off.
+  router.get('/public/team', perVisitor, (req, res) => res.json(team));
 
   // ── Reading ─────────────────────────────────────────
   router.get('/regions', perVisitor, reading(ALL_SITES), run(async (req, res) => {

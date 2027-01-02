@@ -1,6 +1,8 @@
 process.env.NODE_ENV = 'test';
 process.env.SHEET_CACHE_MS = '0';
 
+const fs = require('fs');
+const path = require('path');
 const request = require('supertest');
 
 jest.mock('google-auth-library', () => ({ JWT: jest.fn() }));
@@ -16,6 +18,7 @@ const { SETTINGS, ADMIN_POOL, jwks, makeToken } = require('./helpers/cognito');
 const { makeTable } = require('./helpers/table');
 const { openPage } = require('./helpers/page');
 const app = require('../server');
+const team = require('../team.json');
 const R = require('../../frontend/js/regions.js');
 const status = require('../../frontend/js/status.js');
 
@@ -64,6 +67,19 @@ describe('Switched off', () => {
   test.each([['get', '/api/sites/KN/stages'], ['post', '/api/admin/contacts'], ['get', '/api/admin/users'], ['post', '/api/nodes/KN/central/position']])('%s %s does not exist', async (method, path) => {
     app.setHierarchyForTest({});
     expect((await call(method, path, TOKENS.admin)).statusCode).toBe(404);
+  });
+
+  test('the names of the team can not be read anywhere', async () => {
+    app.setHierarchyForTest({});
+    for (const settings of [{}, SETTINGS]) {
+      app.setAuthForTest(settings);
+      expect((await request(app).get('/api/public/team')).statusCode).toBe(404);
+    }
+    const folder = path.join(__dirname, '../../frontend');
+    const sources = fs.readdirSync(folder, { recursive: true }).filter(name => /\.(html|js|css)$/.test(name)).map(name => fs.readFileSync(path.join(folder, name), 'utf8'));
+    expect(sources.length).toBeGreaterThan(5);
+    const words = [...team.people.map(({ name }) => name.split(' ').at(-1)), team.award];
+    for (const word of words) expect(sources.some(source => source.includes(word))).toBe(false);
   });
 
   test('visitors read the old site name', async () => {
@@ -118,7 +134,7 @@ describe('The contact of a site', () => {
   // Every route that answers a GET request, and the answer to a response
   describe('is in no answer', () => {
     const READS = [
-      '/health', '/ready', '/api/public/config', '/api/public/status', '/api/public/regions', '/api/me', '/api/status', '/api/status?site=KN', '/api/sensor-data', '/api/sensor-data/latest',
+      '/health', '/ready', '/api/public/config', '/api/public/status', '/api/public/regions', '/api/public/team', '/api/me', '/api/status', '/api/status?site=KN', '/api/sensor-data', '/api/sensor-data/latest',
       '/api/aggregate', '/api/alerts', '/api/regions', '/api/regions/REGION', '/api/villages/VILLAGE', '/api/sites', '/api/sites/KN', '/api/sites/KN/stages', '/api/sites/KN/responses',
       '/api/nodes', '/api/nodes/KN/1/position', '/api/admin/structure', '/api/admin/users', '/api/examples/regions', '/api/examples/sites/XA'
     ];
@@ -288,9 +304,20 @@ describe('Pages', () => {
     await page.headline('Sign in');
     page.go('about');
     await page.headline('About the project');
-    expect(page.$('#teamSection').hidden).toBe(false);
+    await shows(`${team.people[0].name}${team.people[0].part}`);
+    expect(page.text('#teamSection')).toContain(team.award);
     page.button('Sign in').click();
     await page.headline('Sign in');
+  });
+
+  test('the page works without the names of the team', async () => {
+    open(null, 'about');
+    const ask = page.window.fetch;
+    page.window.fetch = (url, options) => (url.endsWith('/team') ? Promise.resolve({ ok: false, status: 500 }) : ask(url, options));
+    page.window.console.error = jest.fn();
+    await page.until(() => page.window.console.error.mock.calls.some(([text]) => text.startsWith('Could not load the names')));
+    await page.headline('About the project');
+    expect(page.$('#teamSection').hidden).toBe(true);
   });
 
   test('a landowner who opens another site is told so, in the same words for one that does not exist', async () => {

@@ -52,6 +52,20 @@ const signIn = AgniDemo ? { view: 'full', required: false, ready: async () => {}
     location, history, session: sessionStorage, now: () => Date.now(), fetch: (url, options) => fetch(url.startsWith('/') ? CONFIG.BACKEND_URL + url : url, options)
 });
 
+// The names come from the backend, which only gives them while the regions are on. The page works without them.
+async function loadTeam() {
+    try {
+        const response = await fetch(`${CONFIG.BACKEND_URL}/api/public/team`);
+        if (!response.ok) throw new Error(`Backend answered ${response.status}`);
+        const { people, award } = await response.json();
+        $('team').replaceChildren(...people.map(({ name, part }) => el('div', {}, el('dt', {}, name), el('dd', {}, part))));
+        setText('award', award);
+        $('teamSection').hidden = false;
+    } catch (error) {
+        console.error('Could not load the names of the team:', error.message);
+    }
+}
+
 // Runs once the sign-in is known. Nothing changes while the backend has regions switched off.
 async function setUpPlaces() {
     if (places || !signIn.hierarchy || signIn.view === 'none') return;
@@ -72,6 +86,7 @@ async function setUpPlaces() {
         signIn: signIn.required && !signIn.signedIn ? () => { location.hash = 'sign-in'; } : null, openAlerts: () => openEverywhere
     });
     choosePage();
+    loadTeam();
 }
 const isLimited = () => !['loading', 'full'].includes(signIn.view);
 
@@ -320,7 +335,6 @@ function renderCall(number) {
 
 function renderAccount() {
     const limited = isLimited();
-    $('teamSection').hidden = !places;
     $('account').hidden = !signIn.required || signIn.view === 'loading';
     $('signIn').hidden = signIn.signedIn;
     $('signOut').hidden = !signIn.signedIn;
